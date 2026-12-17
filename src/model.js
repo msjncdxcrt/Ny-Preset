@@ -130,3 +130,9 @@ export function changeRange(p,min,max){
   if(!b || ![min,max].every(Number.isSafeInteger) || min<1 || max<min) throw Error("请输入有效字数范围，最小值须小于或等于最大值");
   b.prompt.content=b.prompt.content.replace(rangePattern,(_,a,n,c)=>a+min+c+max);
 }
+export function applyLength(p,mode,n){
+  const b=bounds(p);if(!b||!mode||mode==="none")return;
+  const op={approx:"约等于",atLeast:"不小于",atMost:"不大于"}[mode];
+  if(!op||!Number.isSafeInteger(n)||n<1)throw Error("请检查回复长度");
+  b.prompt.content=b.prompt.content.replace(rangePattern,(_,a)=>a.split("min:")[0]+`正文长度${op}${n}字`);
+}

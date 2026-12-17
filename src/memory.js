@@ -15,20 +15,24 @@ export function archive(history=[]){
    rows.push({floor:i+1,text:brief});
  }return rows;
 }
-export function weave(history=[],budget=800){
+export function weave(history=[],budget=800,mode="atMost"){
+ if(mode==="none")return "";
  const rows=archive(history);
  const query=terms(history.findLast(m=>m?.is_user&&!m.is_system)?.mes?.slice(-500)??"");
  const recall=rows.slice(4).map(r=>({...r,score:[...terms(r.text)].filter(t=>query.has(t)).length})).filter(r=>r.score>0).sort((a,b)=>b.score-a.score).slice(0,3);
- const chosen=[...rows.slice(0,2),...recall,...rows.slice(2,4)];
- let left=Math.max(0,Math.min(1800,Number(budget)||0));const lines=[];const seen=new Set();
+ const chosen=[...rows.slice(0,2),...recall,...rows.slice(2)];
+ let left=Number(budget);const lines=[],seen=new Set();
  for(const row of chosen){
-   if(seen.has(row.text)||left<14)continue;seen.add(row.text);
-   const text=`#${row.floor} ${row.text}`.slice(0,left);lines.push({floor:row.floor,text});left-=text.length+1;
+   if(left<=0)break;if(seen.has(row.text))continue;seen.add(row.text);
+   const raw=`#${row.floor} ${row.text}`;
+   if(mode==="approx"&&lines.length&&raw.length>2*left)break;
+   const text=mode==="atLeast"?raw:Array.from(raw).slice(0,mode==="approx"?Math.ceil(left*1.1):left).join("");
+   lines.push({floor:row.floor,text});left-=Array.from(text).length+1;
  }return lines.sort((a,b)=>a.floor-b.floor).map(x=>x.text).join("\n");
 }
 export function inject(chat,history,profile){
  if(!profile?.budget||!chat.length||chat.some(m=>m.role==="assistant"&&m.content?.startsWith?.("【Ny 历史摘录】")))return;
- const text=weave(history,profile.budget);if(!text)return;
+ const text=weave(history,profile.budget,profile.mode);if(!text)return;
  const idx=chat.findLastIndex(m=>m.role==="user");if(idx<0)return;
  chat.splice(idx,0,{role:"assistant",content:"【Ny 历史摘录】\n"+text});
 }

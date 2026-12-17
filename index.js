@@ -1,3 +1,9 @@
+import {applyLength} from "./src/model.js";
+const labels={none:"不设置",approx:"约等于",atLeast:"不小于",atMost:"不大于"};
+function lengthPicker(id,title,mode,n,disabled=false){
+ const lock=disabled?"disabled":"";
+ return `<div class="ny-row" style="flex-wrap:wrap"><label>${title} <select id="ny-${id}-mode" ${lock}>${Object.entries(labels).map(([v,s])=>`<option value="${v}" ${v===mode?"selected":""}>${s}</option>`).join("")}</select></label><label><input id="ny-${id}-value" type="number" min="1" step="1" list="ny-sizes" style="width:8em" aria-label="${title}字数" value="${Number(n)}" ${lock} ${mode==="none"?"disabled":""}> 字</label></div>`;
+}
 import {archive,weave} from "./src/memory.js";
 import {slots,convert,extract,register} from "./src/context.js";
 import {tasks,defaults,prepare,compileRules} from "./src/options.js";
@@ -30,7 +36,7 @@ function renderGroups() {
   state.current = item;
   item.localMode??=true;
   const b=bounds(item.preset);
-  target.innerHTML = optionGroups(item.preset).map((group) => `<section class="ny-card"><h3>${esc(group.label)}</h3><div class="ny-grid">${(group.exclusive?[...group.options,{id:"",name:"关闭",enabled:!group.options.some(o=>o.enabled)}]:group.options).map((option) => `<label class="ny-field"><input type="${group.exclusive ? "radio" : "checkbox"}" name="ny-${esc(group.id)}" value="${esc(option.id)}" ${option.enabled ? "checked" : ""}><span>${esc(option.name)}</span></label>`).join("")}</div>${group.id==="length" && b ? `<div class="ny-row"><label>最少 <input id="ny-min" type="number" min="1" value="${b.min}"></label><label>最多 <input id="ny-max" type="number" min="1" value="${b.max}"></label> 字</div>`:""}</section>`).join("");
+  target.innerHTML = optionGroups(item.preset).map((group) => `<section class="ny-card"><h3>${esc(group.label)}</h3><div class="ny-grid">${(group.exclusive?[...group.options,{id:"",name:"关闭",enabled:!group.options.some(o=>o.enabled)}]:group.options).map((option) => `<label class="ny-field"><input type="${group.exclusive ? "radio" : "checkbox"}" name="ny-${esc(group.id)}" value="${esc(option.id)}" ${option.enabled ? "checked" : ""}><span>${esc(option.name)}</span></label>`).join("")}</div>${group.id==="length" && b ? `${lengthPicker("reply","回复长度",item.replyMode??"none",item.replyValue??Math.round((b.min+b.max)/2))}<div class="ny-row" style="${item.replyMode && item.replyMode!=="none"?"display:none":""}"><label>最少 <input id="ny-min" type="number" min="1" value="${b.min}"></label><label>最多 <input id="ny-max" type="number" min="1" value="${b.max}"></label> 字</div>`:""}</section>`).join("");
   const context=st(),values=extract(context?.chat);
   const overrides=context?.chatMetadata?.nyLocalV3?.[presetName(item)]??[];
   target.insertAdjacentHTML("afterbegin",`<details class="ny-card"><summary>独立上下文 · ${item.localMode?"开启":"关闭"}</summary>
@@ -40,15 +46,16 @@ function renderGroups() {
   target.dataset.chat=String(context?.chatId??context?.getCurrentChatId?.()??"");
   const list=tasks(item.preset);
   const rows=archive(context?.chat);
-  const budget=item.budget??800;
-  target.insertAdjacentHTML("afterbegin",`<details class="ny-card" id="ny-archive"><summary>档案馆 · ${rows.length} 条摘录 · ${item.localMode?budget+" 字":"兼容模式"}</summary>
-    <label>历史召回 <select id="ny-budget" ${item.localMode?"":"disabled"}>${[0,400,800,1200,1800].map(n=>`<option value="${n}" ${budget===n?"selected":""}>${n?n+" 字":"关闭"}</option>`).join("")}</select></label>
+  const budget=item.budget||800,mode=item.budgetMode??(item.budget===0?"none":"atMost");
+  target.insertAdjacentHTML("afterbegin",`<details class="ny-card" id="ny-archive"><summary>档案馆 · ${rows.length} 条摘录 · ${item.localMode?(mode==="none"?"不设置":labels[mode]+budget+" 字"):"兼容模式"}</summary>
+    ${lengthPicker("budget","上下文召回",mode,budget,!item.localMode)}
+    <datalist id="ny-sizes">${[400,800,1200,1800,2400,3200,5000].map(n=>`<option value="${n}"></option>`).join("")}</datalist>
     <p>应用后，按最近用户消息召回旧线索并附带近期摘录。预览：</p><pre id="ny-preview"></pre>
     <input id="ny-search" class="text_pole" placeholder="查找楼层或关键词"><div id="ny-results"></div></details>`);
   const search=$("#ny-search",target);
   search.oninput=()=>{const q=search.value.trim().toLowerCase();$("#ny-results",target).textContent=rows.filter(r=>(r.floor+" "+r.text.toLowerCase()).includes(q)).map(r=>`#${r.floor} ${r.text}`).join("\n")||"暂无匹配";};
   search.oninput();
-  $("#ny-preview",target).textContent=item.localMode?weave(context?.chat,budget)||"暂无摘录":"请开启独立上下文";
+  $("#ny-preview",target).textContent=item.localMode?weave(context?.chat,budget,mode)||"暂无摘录":"请开启独立上下文";
   target.insertAdjacentHTML("beforeend",`<section class="ny-card"><h3>去八股 · 显示精简</h3>
     <label class="ny-field"><input type="checkbox" id="ny-clean" ${item.clean?"checked":""}>仅处理 AI 回复显示（需开启预设正则）</label>
     <textarea class="text_pole" rows="4" id="ny-rules" aria-label="替换规则">${esc(item.rules??defaults)}</textarea>
@@ -83,7 +90,15 @@ async function editDraft({target:t}){
       await c.saveMetadata();renderStatus("已保存至当前聊天");return;
     }
     if(t.id==="ny-search")return;
-    if(t.id==="ny-budget"){item.budget=Number(t.value);renderGroups();$("#ny-archive").open=true;}
+    const field=/^ny-(budget|reply)-(mode|value)$/.exec(t.id);
+    if(field){
+      const [,key,kind]=field;
+      const n=$("#ny-"+key+"-value").valueAsNumber;
+      if(!Number.isSafeInteger(n)||n<1)throw Error("字数必须是正整数");
+      item[key+"Mode"]=$("#ny-"+key+"-mode").value;
+      item[key==="budget"?key:"replyValue"]=n;
+      renderGroups();if(key==="budget")$("#ny-archive").open=true;
+    }
     else if(t.id==="ny-local"){item.localMode=t.checked;renderGroups();$("#ny-local").closest("details").open=true;}
     else if(t.dataset.task!=null)tasks(item.preset)[Number(t.dataset.task)].disabled=!t.checked;
     else if(t.id==="ny-clean")item.clean=t.checked;
@@ -121,11 +136,12 @@ async function applyCurrent() {
   const name=presetName(item);
   const body=scripts.length?attachHelperScripts(item.preset,scripts):copy(item.preset);
   prepare(body,item);
+  applyLength(body,item.replyMode,item.replyValue);
   if(item.localMode){
     if(!register(st))throw Error("当前酒馆缺少聊天补全事件");
     convert(body);
   }
-  const profile={budget:item.localMode?(item.budget??800):0};
+  const profile={budget:item.localMode?(item.budget??800):0,mode:item.budgetMode??"atMost"};
   await activate(st()?.getPresetManager?.("openai"),name,body);
   (state.library.applied??={})[name]=profile;persist();
   renderStatus(`已应用：${name}`);
