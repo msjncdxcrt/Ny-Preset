@@ -1,3 +1,5 @@
+import { composePreset } from "./model.js";
+
 export function tasks(p){
   return p.prompt_order.flatMap(g=>{const a=g.xiaobai_ext?.scheduledTasks;return Array.isArray(a)?a.filter(t=>t && typeof t.name==="string"):[]});
 }
@@ -21,5 +23,16 @@ export function prepare(body,item){
       if(idx<0)rules.push(rule);else rules[idx]=rule;
     }
   }
+  return body;
+}
+
+// 统一编译：手选/AP 配置 → 字数 → 双容器同序 → 去八股正则。保留原件提示词、正则与采样参数。
+export function compilePreset(preset,item={}){
+  const body=composePreset(preset,{
+    selections:item.selections??item.choices??{},
+    replyMode:item.replyMode,
+    replyValue:item.replyValue,
+  });
+  prepare(body,item);
   return body;
 }

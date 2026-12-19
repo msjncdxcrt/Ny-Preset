@@ -1,177 +1,422 @@
-import {applyLength} from "./src/model.js";
-const labels={none:"不设置",approx:"约等于",atLeast:"不小于",atMost:"不大于"};
-function lengthPicker(id,title,mode,n,disabled=false){
- const lock=disabled?"disabled":"";
- return `<div class="ny-row" style="flex-wrap:wrap"><label>${title} <select id="ny-${id}-mode" ${lock}>${Object.entries(labels).map(([v,s])=>`<option value="${v}" ${v===mode?"selected":""}>${s}</option>`).join("")}</select></label><label><input id="ny-${id}-value" type="number" min="1" step="1" list="ny-sizes" style="width:8em" aria-label="${title}字数" value="${Number(n)}" ${lock} ${mode==="none"?"disabled":""}> 字</label></div>`;
-}
-import {archive,weave} from "./src/memory.js";
-import {slots,convert,extract,register} from "./src/context.js";
-import {tasks,defaults,prepare,compileRules} from "./src/options.js";
-import { applyChoicePreset, attachHelperScripts, copy, detectModel, makeHelperScript, optionGroups, parsePreset, bounds, changeRange } from "./src/model.js";
-import { activate, announce, loadLibrary, saveLibrary, st } from "./src/host.js";
-const bundled=["Ny-Gemini-1.4.5_SogonSigon_1.json","Ny-Claude-1.6.8_SogonSigon.json"];
-const state={library:null,current:null};
-const $ = (selector, root = document) => root.querySelector(selector);
-const esc = (value) => String(value).replace(/[&<>"\']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "\'": "&#39;" }[char] || char));
-function ensureLibrary() {
-  if (!state.library || typeof state.library !== "object") state.library = { presets: [], selectedId: null, scripts: [], appliedPresetName: null };
-  if (!Array.isArray(state.library.presets)) state.library.presets = [];
-  if (!Array.isArray(state.library.scripts)) state.library.scripts = [];
-}
-function persist() { ensureLibrary(); saveLibrary(state.library); }
-function presetId(preset, filename) { return `${detectModel(preset, filename)}:${filename || preset.name || Date.now()}`; }
-function upsertPreset(preset, filename) {
-  ensureLibrary(); const id = presetId(preset, filename);
-  const item = { id, name: filename || preset.name || "Ny 预设", model: detectModel(preset, filename), preset: copy(preset), filename: filename || "" };
-  delete item.preset.__nyId;
-  const index = state.library.presets.findIndex((entry) => entry.id === id);
-  if (index >= 0) state.library.presets[index] = item; else state.library.presets.push(item);
-  state.library.selectedId = id; state.current = item; persist(); return item;
-}
-function selectedItem() { ensureLibrary(); return state.current || state.library.presets.find((entry) => entry.id === state.library.selectedId) || state.library.presets[0] || null; }
-const presetName=item=>`Ny · ${item.name.replace(/.json$/i,"")}`;
-function renderGroups() {
-  const item = selectedItem(); const target = $("#ny-options"); if (!target) return;
-  if (!item) { target.innerHTML = `<p class="ny-note">先导入或选择一份 Ny 预设。</p>`; return; }
-  state.current = item;
-  item.localMode??=true;
-  const b=bounds(item.preset);
-  target.innerHTML = optionGroups(item.preset).map((group) => `<section class="ny-card"><h3>${esc(group.label)}</h3><div class="ny-grid">${(group.exclusive?[...group.options,{id:"",name:"关闭",enabled:!group.options.some(o=>o.enabled)}]:group.options).map((option) => `<label class="ny-field"><input type="${group.exclusive ? "radio" : "checkbox"}" name="ny-${esc(group.id)}" value="${esc(option.id)}" ${option.enabled ? "checked" : ""}><span>${esc(option.name)}</span></label>`).join("")}</div>${group.id==="length" && b ? `${lengthPicker("reply","回复长度",item.replyMode??"none",item.replyValue??Math.round((b.min+b.max)/2))}<div class="ny-row" style="${item.replyMode && item.replyMode!=="none"?"display:none":""}"><label>最少 <input id="ny-min" type="number" min="1" value="${b.min}"></label><label>最多 <input id="ny-max" type="number" min="1" value="${b.max}"></label> 字</div>`:""}</section>`).join("");
-  const context=st(),values=extract(context?.chat);
-  const overrides=context?.chatMetadata?.nyLocalV3?.[presetName(item)]??[];
-  target.insertAdjacentHTML("afterbegin",`<details class="ny-card"><summary>独立上下文 · ${item.localMode?"开启":"关闭"}</summary>
-    <label class="ny-field"><input type="checkbox" id="ny-local" ${item.localMode?"checked":""}>应用时替换小白盒变量，移除副本中的脚本任务</label>
-    <p>以下覆盖值仅保存到当前聊天，留空自动读取最近 40 条消息内的 AI 标签。只在相应提示词启用时生效。</p>
-    ${slots.map((key,i)=>`<label>${key}<textarea class="text_pole" maxlength="1800" data-memory="${i}" placeholder="${esc(values[i]||"暂无标签")}">${esc(overrides[i]??"")}</textarea></label>`).join("")}</details>`);
-  target.dataset.chat=String(context?.chatId??context?.getCurrentChatId?.()??"");
-  const list=tasks(item.preset);
-  const rows=archive(context?.chat);
-  const budget=item.budget||800,mode=item.budgetMode??(item.budget===0?"none":"atMost");
-  target.insertAdjacentHTML("afterbegin",`<details class="ny-card" id="ny-archive"><summary>档案馆 · ${rows.length} 条摘录 · ${item.localMode?(mode==="none"?"不设置":labels[mode]+budget+" 字"):"兼容模式"}</summary>
-    ${lengthPicker("budget","上下文召回",mode,budget,!item.localMode)}
-    <datalist id="ny-sizes">${[400,800,1200,1800,2400,3200,5000].map(n=>`<option value="${n}"></option>`).join("")}</datalist>
-    <p>应用后，按最近用户消息召回旧线索并附带近期摘录。预览：</p><pre id="ny-preview"></pre>
-    <input id="ny-search" class="text_pole" placeholder="查找楼层或关键词"><div id="ny-results"></div></details>`);
-  const search=$("#ny-search",target);
-  search.oninput=()=>{const q=search.value.trim().toLowerCase();$("#ny-results",target).textContent=rows.filter(r=>(r.floor+" "+r.text.toLowerCase()).includes(q)).map(r=>`#${r.floor} ${r.text}`).join("\n")||"暂无匹配";};
-  search.oninput();
-  $("#ny-preview",target).textContent=item.localMode?weave(context?.chat,budget,mode)||"暂无摘录":"请开启独立上下文";
-  target.insertAdjacentHTML("beforeend",`<section class="ny-card"><h3>去八股 · 显示精简</h3>
-    <label class="ny-field"><input type="checkbox" id="ny-clean" ${item.clean?"checked":""}>仅处理 AI 回复显示（需开启预设正则）</label>
-    <textarea class="text_pole" rows="4" id="ny-rules" aria-label="替换规则">${esc(item.rules??defaults)}</textarea>
-    <small>每行 原词=>替换词，右侧留空表示删除。</small></section>`);
-  if(list.length&&!item.localMode)target.insertAdjacentHTML("beforeend",`<details class="ny-card"><summary>小白盒任务 · ${list.length} 项</summary><p>仅保存开关，由 LittleWhiteBox 执行。</p>${list.map((t,i)=>`<label class="ny-field"><input type="checkbox" data-task="${i}" ${t.disabled?"":"checked"}>${esc(t.name)} · ${esc(({any_message:"任意消息",after_ai:"回复后",chat_changed:"切换聊天"})[t.triggerTiming]??t.triggerTiming)}</label>`).join("")}</details>`);
-}
-function renderPresets() {
-  const target = $("#ny-presets"); if (!target) return;
-  ensureLibrary();
-  target.innerHTML = state.library.presets.length ? state.library.presets.map((item) => `<button class="ny-preset-choice ${selectedItem()?.id === item.id ? "is-selected" : ""}" data-id="${esc(item.id)}"><b>${esc(item.name)}</b><small>${esc(item.model)}</small></button>`).join("") : `<p class="ny-note">尚未导入预设。</p>`;
-  target.querySelectorAll("[data-id]").forEach((button) => button.addEventListener("click", () => { state.current = state.library.presets.find((item) => item.id === button.dataset.id) || null; state.library.selectedId = state.current?.id || null; state.selections = {}; persist(); render(); }));
-}
-function renderScripts() {
-  const target = $("#ny-scripts"); if (!target) return;
-  const item=selectedItem();
-  target.innerHTML=state.library.scripts.map((s,i)=>`<label class="ny-field"><input type="checkbox" data-script="${i}" ${item?.attachments?.includes(s.id)?"checked":""} ${item?"":"disabled"}>${esc(s.name)}</label>`).join("");
-}
-function renderStatus(text = "") { const node = $("#ny-status"); if (node) node.textContent = text; }
-function render(){
-  renderPresets(); renderGroups(); renderScripts();
-  const live=st()?.getPresetManager?.("openai")?.getSelectedPresetName?.();
-  renderStatus(`草稿：${selectedItem()?.model??"未选择"} · 酒馆：${live||"未知"}`);
-}
-async function editDraft({target:t}){
-  const item=selectedItem(); if(!item)return;
-  try{
-    if(t.dataset.memory!=null){
-      const c=st(),id=c?.chatId??c?.getCurrentChatId?.();
-      if(!id||String(id)!==$("#ny-options").dataset.chat||!c.chatMetadata||!c.saveMetadata)throw Error("请打开聊天并重新选择预设");
-      const memory=c.chatMetadata.nyLocalV3??={};
-      (memory[presetName(item)]??=[])[Number(t.dataset.memory)]=t.value;
-      await c.saveMetadata();renderStatus("已保存至当前聊天");return;
+// Ny Preset · 单插件统一入口（0.6.0）
+// 独立运行：不依赖 Tavern Helper / LittleWhiteBox / Ny-bagu-remover；
+// 附件只作为"可选数据"写入预设的 extensions.tavern_helper.scripts，运行时由本插件自带。
+import { createPanel } from "./src/panel.js";
+import { activate, announce, loadLibrary, resolveManager, saveLibrary, st } from "./src/host.js";
+import { boot } from "./src/bootstrap.js";
+import { convert, register as registerContext, renderCards, setHooks } from "./src/context.js";
+import { parsePreset, detectModel, makeHelperScript, attachHelperScripts } from "./src/model.js";
+import { compilePreset, defaults } from "./src/options.js";
+import { compileTasks, applyTasks } from "./src/runtime.js";
+import { toHostRequest } from "./src/lwb.js";
+
+export const VERSION = "0.6.0";
+export const SCHEMA = 3;
+export const PANEL_BUTTON_ID = "ny-preset-open";
+export const BUILTIN_PRESETS = ["Ny-Gemini-1.4.5_SogonSigon_1.json", "Ny-Claude-1.6.8_SogonSigon.json"];
+
+export const presetNameOf = (item) => `Ny · ${String(item?.name ?? "").replace(/\.json$/i, "")}`;
+
+/** 从预设原件编译出面板用的任务开关（角色 → {enabled, interval}）。 */
+export function tasksOf(preset) {
+  try {
+    const compiled = compileTasks(preset);
+    const out = {};
+    for (const role of ["sigon", "sogon", "archive"]) {
+      const entry = compiled?.[role];
+      // 预设里没有该角色的主程序（interval 0 / 无主程序）时不落库，避免面板出现空任务。
+      if (!entry || entry.hasMain === false || !(Number(entry.interval) > 0)) continue;
+      out[role] = { enabled: entry.enabled !== false, interval: Number(entry.interval) };
     }
-    if(t.id==="ny-search")return;
-    const field=/^ny-(budget|reply)-(mode|value)$/.exec(t.id);
-    if(field){
-      const [,key,kind]=field;
-      const n=$("#ny-"+key+"-value").valueAsNumber;
-      if(!Number.isSafeInteger(n)||n<1)throw Error("字数必须是正整数");
-      item[key+"Mode"]=$("#ny-"+key+"-mode").value;
-      item[key==="budget"?key:"replyValue"]=n;
-      renderGroups();if(key==="budget")$("#ny-archive").open=true;
-    }
-    else if(t.id==="ny-local"){item.localMode=t.checked;renderGroups();$("#ny-local").closest("details").open=true;}
-    else if(t.dataset.task!=null)tasks(item.preset)[Number(t.dataset.task)].disabled=!t.checked;
-    else if(t.id==="ny-clean")item.clean=t.checked;
-    else if(t.id==="ny-rules"){compileRules(t.value);item.rules=t.value;}
-    else if(t.dataset.script!=null){
-      const ids=new Set(item.attachments);const id=state.library.scripts[t.dataset.script].id;
-      if(t.checked)ids.add(id);else ids.delete(id); item.attachments=[...ids];
-    } else if(t.type==="number"){
-      changeRange(item.preset,$("#ny-min").valueAsNumber,$("#ny-max").valueAsNumber);
-    } else {
-      const key=t.name.slice(3);
-      const ids=[...$("#ny-options").querySelectorAll(`[name="ny-${key}"]:checked`)].map(n=>n.value).filter(Boolean);
-      item.preset=applyChoicePreset(item.preset,{[key]:ids});
-      if(key==="length")renderGroups();
-    }
-    persist();renderStatus("草稿已保存 · 点击应用后生效");
-  }catch(e){renderGroups();renderStatus(e.message)}
+    return out;
+  } catch { return {}; }
 }
-async function asset(path){
-  const response=await fetch(new URL(path,import.meta.url));
-  if(!response.ok)throw Error(`资源读取失败 ${response.status}`);
-  return {name:path.split("/").pop(),text:()=>response.text()};
+
+const libraryDefaults = () => ({
+  version: SCHEMA, presets: [], selectedId: null, scripts: [],
+  appliedPresetName: null, applied: {}, loomEnabled: false, loom: {}, builtins: null, updatedAt: null,
+});
+
+const itemDefaults = (item) => ({
+  id: String(item?.id ?? ""),
+  name: String(item?.name ?? "Ny 预设"),
+  model: item?.model ?? "custom",
+  filename: String(item?.filename ?? ""),
+  preset: item?.preset ?? null,
+  localMode: item?.localMode !== false,
+  replyMode: item?.replyMode ?? "none",
+  // 注意 Number(null) === 0：必须显式排除 null/undefined，否则二次迁移会把 null 变成 0（破坏幂等）。
+  replyValue: item?.replyValue != null && Number.isFinite(Number(item.replyValue)) ? Number(item.replyValue) : null,
+  budget: item?.budget != null && Number.isFinite(Number(item.budget)) ? Number(item.budget) : 800,
+  budgetMode: item?.budgetMode ?? "atMost",
+  clean: item?.clean === true,
+  rules: typeof item?.rules === "string" ? item.rules : defaults,
+  attachments: Array.isArray(item?.attachments) ? [...new Set(item.attachments.filter((id) => typeof id === "string" && id))] : [],
+  tasks: item?.tasks && typeof item.tasks === "object" ? { ...item.tasks } : {},
+  // 织机配置：此前白名单漏了这六个字段，ensureLoom 只能读到恒默认值。
+  levels: item?.levels != null && Number.isFinite(Number(item.levels)) ? Number(item.levels) : 3,
+  keepLastAi: item?.keepLastAi != null && Number.isFinite(Number(item.keepLastAi)) ? Number(item.keepLastAi) : 4,
+  coverageMin: item?.coverageMin != null && Number.isFinite(Number(item.coverageMin)) ? Number(item.coverageMin) : 0.6,
+  trim: typeof item?.trim === "boolean" ? item.trim : true,
+  mergeEvery: item?.mergeEvery != null && Number.isFinite(Number(item.mergeEvery)) ? Number(item.mergeEvery) : 4,
+  l2Every: item?.l2Every != null && Number.isFinite(Number(item.l2Every)) ? Number(item.l2Every) : 2,
+});
+
+/** 把任意历史版本库升级到当前 schema。幂等，纯函数。 */
+export function migrateLibrary(raw) {
+  const from = Number(raw?.version ?? (raw?.presets ? 2 : 1));
+  const out = { ...libraryDefaults(), ...(raw && typeof raw === "object" ? raw : {}) };
+  out.version = SCHEMA;
+  if (!Array.isArray(out.presets)) out.presets = [];
+  if (!Array.isArray(out.scripts)) out.scripts = [];
+  if (!out.applied || typeof out.applied !== "object") out.applied = {};
+  if (!out.loom || typeof out.loom !== "object") out.loom = {};
+  out.loomEnabled = out.loomEnabled === true;
+  const seen = new Set();
+  out.presets = out.presets
+    .filter((item) => item && typeof item === "object" && item.preset && Array.isArray(item.preset.prompts))
+    .map(itemDefaults)
+    .map((item) => (Object.keys(item.tasks).length ? item : { ...item, tasks: tasksOf(item.preset) }))
+    .filter((item) => {
+      if (!item.id || seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
+  out.scripts = out.scripts.filter((s) => s && typeof s === "object" && typeof s.content === "string" && s.id);
+  if (out.selectedId && !out.presets.some((p) => p.id === out.selectedId)) out.selectedId = out.presets[0]?.id ?? null;
+  if (!out.selectedId && out.presets.length) out.selectedId = out.presets[0].id;
+  const migrated = from !== SCHEMA;
+  return { library: out, migrated, from, to: SCHEMA };
 }
-async function importPresetFile(file) {
-  const text = await file.text(); const preset = parsePreset(text); upsertPreset(preset, file.name); render(); announce("success", `已导入 ${file.name}`);
+
+/** 组合最终要写入酒馆的预设对象。纯函数，面板与测试共用。 */
+export function composePreset(item, scripts = [], options = {}) {
+  if (!item?.preset) throw Error("预设为空");
+  const base = scripts.length ? attachHelperScripts(item.preset, scripts) : structuredClone(item.preset);
+  // 编译层统一负责：手选 → 字数 → 双容器同序（100000/100001）→ 去八股正则。
+  // 任务开关按 item.tasks 覆盖写回编译副本的 prompt_order（原件不动；未匹配的角色保持原样）。
+  const compiled = compilePreset(base, item);
+  const overrides = item.tasks && typeof item.tasks === "object" && Object.keys(item.tasks).length ? item.tasks : null;
+  const body = overrides ? applyTasks(compiled, overrides) : compiled;
+  // 卡片能力接管 4 条原生渲染正则，避免两只手同时改 disabled（未接 cards 时跳过）。
+  if (planRules) { try { planRules(body); } catch (e) { console.error("[Ny Preset] host rules", e); } }
+  if (item.localMode !== false && options.convert !== false) convertForLocal(body);
+  return body;
 }
-async function importScriptFile(file) {
-  const payload = JSON.parse((await file.text()).replace(/^\uFEFF/,"")); const { script, gzipShell } = makeHelperScript(file, payload);
-  state.library.scripts = [...(state.library.scripts || []).filter((item) => item.id !== script.id && item.content !== script.content), { ...script, gzipShell }];
-  persist(); renderScripts(); renderStatus(gzipShell ? "已导入 Gzip 自解压语境织机（请勾选附件，默认禁用）" : "已导入助手脚本（默认禁用）");
+
+let convertForLocal = convert;
+export function setConvert(fn) { convertForLocal = typeof fn === "function" ? fn : convert; }
+
+let planRules = null;
+export function setPlanRules(fn) { planRules = typeof fn === "function" ? fn : null; }
+
+/** 保存 + 选中；一次调用完成首次应用，失败抛出可读错误。 */
+export async function applyToHost(item, scripts, deps = {}) {
+  const body = composePreset(item, scripts, deps);
+  const profile = { budget: item.localMode === false ? 0 : (item.budget ?? 800), mode: item.budgetMode ?? "atMost" };
+  const name = await commit(presetNameOf(item), body, profile, deps);
+  return { name, body, profile };
 }
-async function applyCurrent() {
-  const item = selectedItem(); if (!item) return announce("error", "请先选择预设");
-  const scripts=state.library.scripts.filter(s=>item.attachments?.includes(s.id));
-  const name=presetName(item);
-  const body=scripts.length?attachHelperScripts(item.preset,scripts):copy(item.preset);
-  prepare(body,item);
-  applyLength(body,item.replyMode,item.replyValue);
-  if(item.localMode){
-    if(!register(st))throw Error("当前酒馆缺少聊天补全事件");
-    convert(body);
+
+/** 只负责"落盘 + 选中 + 校验"，供面板直接提交已合成的预设体。 */
+export async function commit(name, body, profile = {}, deps = {}) {
+  const get = deps.st ?? st;
+  const save = deps.activate ?? activate;
+  const pick = deps.resolveManager ?? resolveManager;
+  const manager = pick();
+  if (!manager) throw Error("请先切换到聊天补全（Chat Completion）接口");
+  await save(manager, name, body);
+  const selected = await Promise.resolve(manager.getSelectedPresetName?.());
+  if (selected !== name) throw Error(`应用后未选中目标预设（当前：${selected || "未知"}）`);
+  // host.activate 已写入 appliedPresetName，模块内库对象可能过期，重新读取再合并。
+  library = null;
+  const lib = getLibrary();
+  (lib.applied ??= {})[name] = { ...profile, at: new Date().toISOString() };
+  lib.appliedPresetName = name;
+  persist(lib);
+  return name;
+}
+
+let panel = null;
+let library = null;
+
+function persist(lib) {
+  library = lib;
+  saveLibrary(lib);
+}
+
+export function getLibrary() {
+  if (!library) library = migrateLibrary(loadLibrary()).library;
+  return library;
+}
+
+const activeName = () => resolveManager()?.getSelectedPresetName?.() ?? "";
+export function activeItem() {
+  const name = activeName();
+  if (!name.startsWith("Ny · ")) return null;
+  return getLibrary().presets.find((p) => presetNameOf(p) === name) ?? null;
+}
+
+export function openPanel() {
+  if (!panel) {
+    panel = createPanel({
+      getLibrary,
+      persist,
+      announce,
+      baseUrl: import.meta.url,
+      compose: (item, scripts) => composePreset(item, scripts),
+      tasksOf,
+      onImportPreset: importPresetFile,
+      onImportScript: importScriptFile,
+      onApply: (name, body, profile) => commit(name, body, profile),
+    });
   }
-  const profile={budget:item.localMode?(item.budget??800):0,mode:item.budgetMode??"atMost"};
-  await activate(st()?.getPresetManager?.("openai"),name,body);
-  (state.library.applied??={})[name]=profile;persist();
-  renderStatus(`已应用：${name}`);
+  panel.open();
+  return panel;
 }
-function openPanel() {
-  if ($(".ny-preset-modal")) return;
-  state.library=loadLibrary();state.current=null;ensureLibrary();
-  const modal = document.createElement("div"); modal.className = "ny-preset-modal"; modal.innerHTML = `<main id="ny-preset" role="dialog" aria-label="Ny Preset"><div class="ny-head"><div><h2>Ny Preset</h2><div class="ny-note">选择草稿 · Gemini / Claude</div></div><button type="button" data-close>×</button></div><div class="ny-layout"><aside class="ny-sidebar"><h3>预设库</h3><button type="button" id="ny-built">添加内置双预设</button><div id="ny-presets" class="ny-list"></div><label class="ny-action">导入 Ny JSON<input id="ny-preset-file" type="file" accept="application/json,.json" hidden></label><h3>附件 · 按预设勾选</h3><button type="button" id="ny-loom">添加语境织机 1.3</button><label class="ny-action">导入语境织机 / 助手脚本<input id="ny-script-file" type="file" accept="application/json,.json" hidden></label><div id="ny-scripts"></div></aside><section><div id="ny-options"></div><div class="ny-card"><h3>语境织机附件</h3><p class="ny-note">脚本写入所选预设的 <code>extensions.tavern_helper.scripts</code>，默认禁用，由 Tavern Helper 自行管理。</p></div></section></div><div class="ny-footer"><span id="ny-status" class="ny-status"></span><button type="button" data-close>关闭</button><button type="button" id="ny-apply">应用到酒馆</button></div></main>`; document.body.append(modal);
-  modal.addEventListener("click", (event) => { if (event.target === modal || event.target.closest("[data-close]")) modal.remove(); });
-  $("#ny-preset-file", modal).addEventListener("change", (event) => event.target.files[0] && importPresetFile(event.target.files[0]).catch((error) => announce("error", error.message)));
-  $("#ny-script-file", modal).addEventListener("change", (event) => event.target.files[0] && importScriptFile(event.target.files[0]).catch((error) => announce("error", error.message)));
-  $("#ny-options").onchange=editDraft; $("#ny-scripts").onchange=editDraft;
-  function bind(selector,action){
-    $(selector).onclick=async e=>{const btn=e.currentTarget;btn.disabled=true;
-      try{await action()}catch(err){renderStatus(err.message)}finally{btn.disabled=false}};
-  }
-  bind("#ny-built",async()=>{
-    for(const name of bundled)if(!state.library.presets.some(p=>p.filename===name))await importPresetFile(await asset("presets/"+name));
+
+export async function importPresetFile(file) {
+  const text = typeof file === "string" ? file : await file.text();
+  const name = typeof file === "string" ? "imported.json" : file.name;
+  const preset = parsePreset(text);
+  const lib = getLibrary();
+  const model = detectModel(preset, name);
+  const id = `${model}:${name}`;
+  const item = itemDefaults({ id, name: name.replace(/\.json$/i, ""), model, preset, filename: name });
+  const idx = lib.presets.findIndex((p) => p.id === id);
+  if (idx >= 0) lib.presets[idx] = item; else lib.presets.push(item);
+  lib.selectedId = id;
+  persist(lib);
+  announce("success", `已导入 ${name}`);
+  return item;
+}
+
+export async function importScriptFile(file) {
+  const text = typeof file === "string" ? file : await file.text();
+  const name = typeof file === "string" ? "script.json" : file.name;
+  const payload = JSON.parse(text.replace(/^\uFEFF/, ""));
+  const { script, gzipShell } = makeHelperScript(name, payload);
+  const lib = getLibrary();
+  lib.scripts = [...lib.scripts.filter((s) => s.id !== script.id && s.content !== script.content), { ...script, gzipShell }];
+  persist(lib);
+  announce("info", gzipShell ? "已导入 Gzip 自解压语境织机（默认禁用）" : "已导入助手脚本（默认禁用）");
+  return script;
+}
+
+export function addMenuButton() {
+  if (typeof document === "undefined") return false;
+  if (document.getElementById(PANEL_BUTTON_ID)) return true;
+  const host = document.querySelector("#extensions_settings, #extensionsMenu");
+  if (!host) return false;
+  const button = document.createElement("button");
+  button.id = PANEL_BUTTON_ID;
+  button.className = "menu_button";
+  button.type = "button";
+  button.textContent = "Ny Preset 面板";
+  button.addEventListener("click", (event) => { event.preventDefault(); event.stopPropagation(); openPanel(); });
+  host.append(button);
+  return true;
+}
+
+// ── 运行时接线（可选模块，缺失时降级为纯预设模式） ─────────────────────
+let runtimeHandle = null;
+let loomApi = null;
+let runtimeModule = null;
+let generateChain = Promise.resolve();
+
+const loomKey = (chatId, name) => `${chatId ?? "default"}::${name}`;
+let loomModule = null;
+
+/** 懒加载织机模块（缺失时返回 null，插件继续以纯预设模式运行）。 */
+async function loadLoom() {
+  if (loomModule) return loomModule;
+  loomModule = await import("./src/loom.js").catch(() => null);
+  return loomModule;
+}
+
+/** 用当前条目配置织机单例，并把上次会话的摘要缓存灌回实例。 */
+function ensureLoom(mod, ctx) {
+  const item = activeItem() ?? {};
+  mod.setGenerator(guardedGenerate(ctx ?? st()));
+  mod.configure({
+    levels: Number.isFinite(item.levels) ? item.levels : 3,
+    keepLastAi: Number.isFinite(item.keepLastAi) ? item.keepLastAi : 4,
+    coverageMin: Number.isFinite(item.coverageMin) ? item.coverageMin : 0.6,
+    budget: Number.isFinite(item.budget) ? item.budget : 800,
   });
-  bind("#ny-loom",async()=>importScriptFile(await asset("scripts/saussure-context-loom-v1.3.0.json")));
-  bind("#ny-apply",applyCurrent);render();
+  return mod.getLoom(mod.loadStore(getLibrary().loomStore, new Map()));
 }
-function addMenuButton() {
-  const host = $("#extensions_settings, #extensionsMenu"); if (!host || $("#ny-preset-open")) return;
-  const button = document.createElement("button"); button.id = "ny-preset-open"; button.className = "menu_button"; button.textContent = "Ny Preset 面板"; button.addEventListener("click", openPanel); host.append(button);
+
+/** 包装 ctx.generate，禁止重入：任务/织机内部生成期间不再触发新任务。
+ *  织机走两参 (promptString, options)；LWB 任务走单参对象 { messages, ...gen, ...api }，此处展开为宿主 ctx.generate 的顶层参数。 */
+function guardedGenerate(ctx) {
+  // 串行队列，不丢帧：旧实现 busyGenerate 直接返回 null，织机 warm 的并发分段生成被丢弃
+  // （13 段只剩 1 段摘要）→ 覆盖率永远不达标 → apply 永远 keep_raw。排队后每段都会生成。
+  return (prompt, options) => {
+    if (typeof ctx?.generate !== "function") return Promise.resolve(null);
+    let request;
+    if (typeof prompt === "string") request = { prompt, ...(options ?? {}) };
+    else if (prompt == null) request = options;
+    else if (Array.isArray(prompt.messages)) request = toHostRequest(prompt);
+    else request = prompt;
+    const run = generateChain.then(() => ctx.generate(request));
+    generateChain = run.then(() => null, () => null);
+    return run;
+  };
 }
-function init(){
-  register(st);addMenuButton();
-  const c=st(),types=c?.eventTypes||{},bus=c?.eventSource;
-  if(bus?.on&&types.APP_READY)bus.on(types.APP_READY,()=>{register(st);addMenuButton()});
-  if(bus?.on&&types.CHAT_CHANGED)bus.on(types.CHAT_CHANGED,()=>{if($("#ny-options"))render()});
+
+/** 当前选中 Ny 预设的完整任务编译结果（含 LittleWhiteBox 声明式配置）；非 Ny 或无任何任务时返回 null。 */
+function profileTasks() {
+  const item = activeItem();
+  if (!item || !item.preset) return null;
+  try {
+    const compiled = compileTasks(item.preset, item.tasks && typeof item.tasks === "object" ? item.tasks : {});
+    const roles = [compiled.sigon, compiled.sogon, compiled.archive].filter((e) => e && (e.hasMain || e.hasButton));
+    return roles.length ? compiled : null;
+  } catch { return null; }
 }
-if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, { once: true }); else init();
+
+/** 同步注入已缓存的语境摘要；无缓存或未启用时原样返回（失败保留原文）。 */
+export function applyLoom(chat, ctx = st()) {
+  const item = activeItem();
+  if (!item || !getLibrary().loomEnabled) return false;
+  if (!loomModule?.getLoom) { void refreshLoom(ctx); return false; }
+  try {
+    const api = ensureLoom(loomModule, ctx);
+    const result = api.apply(chat, ctx || {}, []);
+    if (result?.injected) {
+      const lib = getLibrary();
+      lib.loomStore = loomModule.dumpStore(api._store);
+      persist(lib);
+    }
+    return result?.injected === true;
+  } catch (e) { console.error("[Ny Preset] loom", e); return false; }
+}
+
+/** 异步刷新三级摘要（GENERATION_ENDED / MESSAGE_RECEIVED 后调用，失败静默保留原文）。 */
+export async function refreshLoom(ctx = st()) {
+  const item = activeItem();
+  if (!item || !getLibrary().loomEnabled) return null;
+  try {
+    const mod = await loadLoom();
+    if (!mod?.getLoom) return null;
+    const api = ensureLoom(mod, ctx);
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat.slice() : [];
+    const meta = { chatId: ctx?.chatId ?? ctx?.getCurrentChatId?.(), presetName: presetNameOf(item) };
+    // warm 只补生成缺失的摘要层级，不做整轮 run；摘要留给下一轮同步注入。
+    await api.warm(chat, meta);
+    const lib = getLibrary();
+    lib.loomStore = mod.dumpStore(api._store);
+    persist(lib);
+    return true;
+  } catch { return null; }
+}
+
+/** 首次运行/版本变化时刷新内置双预设数据（离线时保留旧数据）。 */
+export async function syncBuiltins() {
+  const lib = getLibrary();
+  const targets = lib.presets.filter((p) => BUILTIN_PRESETS.includes(p.filename));
+  if (!targets.length || lib.builtins === VERSION) return 0;
+  let updated = 0;
+  for (const item of targets) {
+    try {
+      const res = await fetch(new URL("presets/" + item.filename, import.meta.url));
+      if (!res.ok) continue;
+      item.preset = parsePreset(await res.text());
+      item.tasks = tasksOf(item.preset);
+      updated++;
+    } catch { /* 保留旧数据 */ }
+  }
+  lib.builtins = VERSION;
+  persist(lib);
+  return updated;
+}
+
+/** 把某条消息正文里的 Ny 卡片渲染成可点击交互；无 cards 模块或元素缺失时返回 0。 */
+export function renderMessageCards(messageId) {
+  if (typeof document === "undefined") return 0;
+  const id = Number(messageId);
+  // cards.render 接收整层 .mes 元素，内部自己定位 .mes_text。
+  const el = document.querySelector(`#chat .mes[mesid="${id}"]`);
+  if (!el) return 0;
+  return renderCards(el, { messageId: id, presetName: activeItem()?.name ?? "" }) ? 1 : 0;
+}
+
+/** 测试辅助：取得接线后的任务编译器与宿主生成适配（只读）。 */
+export function debugAdapters() {
+  return { profileTasks, guarded: (ctx) => guardedGenerate(ctx) };
+}
+
+export async function wire() {
+  const ctx = st();
+  setConvert(convert);
+  registerContext(st);
+  const [runtime, loom] = await Promise.all([
+    import("./src/runtime.js").catch(() => null),
+    loadLoom(),
+  ]);
+  const hooks = { loom: loom?.getLoom ? { apply: (chat, c, o) => applyLoom(chat, c ?? st()) } : null, cards: null };
+  const cards = await import("./src/cards.js").catch(() => null);
+  // cards 模块对外只导出 renderCards/cleanup（hooks 是它的聚合对象），按真实导出接线。
+  if (cards) hooks.cards = cards.hooks ?? { render: cards.renderCards, cleanup: cards.cleanup };
+  setPlanRules(cards?.planHostRules ? (body) => cards.planHostRules(body, { enabled: true }) : null);
+  // context 槽位补全需要 { sigon, sogon, archive } 形状；只取有主程序的角色。
+  hooks.tasks = () => {
+    const compiled = profileTasks();
+    if (!compiled) return null;
+    const shaped = { sigon: compiled.sigon?.hasMain ? compiled.sigon : null, sogon: compiled.sogon?.hasMain ? compiled.sogon : null, archive: compiled.archive?.hasMain ? compiled.archive : null };
+    return shaped.sigon || shaped.sogon || shaped.archive ? shaped : null;
+  };
+  setHooks(hooks);
+  if (runtime?.registerRuntime && !runtimeHandle) runtimeHandle = runtime.registerRuntime(st, { profile: profileTasks, generate: guardedGenerate(ctx) });
+  await syncBuiltins().catch(() => 0);
+  return { version: VERSION, schema: SCHEMA, presets: getLibrary().presets.length, runtime: !!runtimeHandle, loom: !!hooks.loom, cards: !!hooks.cards };
+}
+
+export function init() {
+  const ctx = st();
+  const migrated = migrateLibrary(loadLibrary());
+  if (migrated.migrated) persist({ ...migrated.library, updatedAt: new Date().toISOString() });
+  else library = migrated.library;
+  addMenuButton();
+  const bus = ctx?.eventSource, types = ctx?.eventTypes ?? {};
+  const panelMounted = () => typeof document !== "undefined" && !!document.querySelector(".ny-preset-modal");
+  if (bus?.on) {
+    const on = (type, fn) => { if (type) bus.on(type, fn); };
+    on(types.APP_READY, () => { registerContext(st); addMenuButton(); if (panelMounted()) panel?.render(); });
+    on(types.CHAT_CHANGED, () => { if (panelMounted()) panel?.render(); });
+    on(types.OAI_PRESET_CHANGED_AFTER, () => { if (panelMounted()) panel?.render(); });
+    on(types.GENERATION_ENDED ?? types.MESSAGE_RECEIVED, () => { void refreshLoom(st()); });
+    on(types.MESSAGE_RENDERED ?? types.CHARACTER_MESSAGE_RENDERED, (id) => {
+      try { renderMessageCards(id); } catch (e) { console.error("[Ny Preset] cards", e); }
+    });
+  }
+  const ready = wire().catch((e) => { console.error("[Ny Preset] wiring", e); return null; });
+  return { version: VERSION, schema: SCHEMA, presets: getLibrary().presets.length, ready };
+}
+
+/** 测试/重载用：清空模块内缓存与运行时绑定。 */
+export function resetForTests() {
+  try { runtimeHandle?.dispose?.(); } catch {}
+  runtimeHandle = null;
+  panel = null;
+  library = null;
+  try { loomModule?.resetLoom?.(); } catch {}
+  loomModule = null;
+  generateChain = Promise.resolve();
+  setConvert(convert);
+}
+
+export function dispose() {
+  try { runtimeHandle?.dispose?.(); } catch {}
+  runtimeHandle = null;
+  panel = null;
+}
+
+const api = { init, wire, openPanel, getLibrary, applyToHost, commit, composePreset, migrateLibrary, syncBuiltins, refreshLoom, applyLoom, renderMessageCards, addMenuButton, tasksOf, setPlanRules, setConvert, activeItem, VERSION, SCHEMA, PANEL_BUTTON_ID };
+export default api;
+
+if (typeof document !== "undefined" && !globalThis.__NY_PRESET_NO_AUTO_INIT__) {
+  // 宿主迟加载时 bootstrap 会等 APP_READY 或轮询后再挂菜单，避免错过事件源。
+  boot(() => init());
+}
