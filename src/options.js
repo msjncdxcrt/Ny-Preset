@@ -1,4 +1,5 @@
 import { composePreset } from "./model.js";
+import { mergeTuning } from "./tuning.js";
 
 export function tasks(p){
   return p.prompt_order.flatMap(g=>{const a=g.xiaobai_ext?.scheduledTasks;return Array.isArray(a)?a.filter(t=>t && typeof t.name==="string"):[]});
@@ -15,6 +16,8 @@ export function compileRules(text){
   });
 }
 export function prepare(body,item){
+  // 高级调参随预设走：始终落成完整形状，默认全关（对载荷零影响）。
+  body.tuning = mergeTuning(item?.tuning);
   if(item.clean){
     body.extensions??={};
     const rules=body.extensions.regex_scripts??=[];

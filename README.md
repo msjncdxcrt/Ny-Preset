@@ -1,4 +1,4 @@
-# Ny Preset 0.6.0
+# Ny Preset 0.6.1
 
 一个酒馆（SillyTavern）扩展。装好后独立运行，不依赖 Tavern Helper / 小白盒 / Ny-bagu-remover；附件只作为可选数据写进预设。
 
@@ -48,14 +48,31 @@
 - `chatMetadata.nyRuntime`：按预设隔离的任务状态与变量（v2，兼容 v1）。
 - 预设本体：写入酒馆的预设管理器，带 `extensions.nyPresetOwner` 标记。
 
+## 高级调参（AP 面板可独立能力）
+
+「配置」tab 下方的折叠卡片，读写当前预设草稿的 `tuning`，只在**本插件自己发出的请求**（任务 runtime / 织机摘要 / 卡片摘要）上生效；宿主侧聊天补全的其它请求不受影响。全部默认关闭，0.6.0 的默认载荷逐字节不变。
+
+| 项 | 落点 | 说明 |
+|---|---|---|
+| 采样（7 项） | `item.tuning.sampling` | 温度 / top_p / top_k / 最大 Token / 存在惩罚 / 频率惩罚 / 重复惩罚；留空即沿用宿主设置，非数字被拒 |
+| 自定义参数 | `item.tuning.customParams` | 每行 `key=value`，`#` 注释与空行跳过；原样保留键序 |
+| 元指令 | `item.tuning.meta` | 开关 + 位置（system 开头 / system 末尾）+ 正文；有 `prompts` 改首/末条 system，只有 `messages` 时改首/末条 system 消息 |
+| 历史裁剪 | `item.tuning.history` | 开关 + 保留最近 N 条；system 消息永远保留，非 system 只留末尾 N 条（另支持 `maxChars` 上限，面板暂未暴露） |
+| 缓存标记 | `item.tuning.cache` | 打开后写 `extensions.nyCache = { enabled: true }`，只做可观察标记，不改宿主转发 |
+
+接线路径：`src/panel.js`（读写草稿）→ `src/options.js` `prepare()` 用 `mergeTuning` 落成完整形状 → `index.js` `tuneRequest()` 在 `guardedGenerate` 的请求收口点依次做「元指令 / 缓存标记 → 历史裁剪 → 采样覆盖」。纯逻辑全在 `src/tuning.js`，由 `test/tuning.test.mjs` 覆盖。
+
+双马尾插件（twin-tail v5.5.21）能力抽取：`src/twin-tail.js` 是四个纯函数（`injectHeadPadding` / `stripLeakedInjected` / `recoverTextToolCall` / `dedupeSessionId`），默认全部关闭，开关在「配置」tab 高级调参卡片底部（`tuning.twinTail = {padding, cleaning, recovery, dedupe, paddingText}`），在 `index.js` `applyTwinTail` 中只在 `tuning.twinTail.* === true` 时生效；测试 `test/twin-tail.test.mjs`（8 例）。侦察报告见 [qa/reports/twin-tail-extraction.md](qa/reports/twin-tail-extraction.md)。
+流式抗截断 / 断流保护（依赖双马尾的 fetch 包装）未移植；三红 / 呼噜仅保留轻量提示，不做全面复刻。
+
 ## 开发与测试
 
 ```bash
-node --test test/*.test.mjs            # 单元 + 集成（126 例）
-node qa/e2e-verify.mjs                  # 无头 Edge + 模拟酒馆宿主 17 场景
+node --test test/*.test.mjs            # 单元 + 集成（147 例，含 test/tuning.test.mjs 13 例 + test/twin-tail.test.mjs 8 例）
+node qa/e2e-verify.mjs                  # 无头 Edge + 模拟酒馆宿主 20 场景（当前 20/20）
 ```
 
-集成用例覆盖：库迁移幂等与织机字段保留、双容器同序（100000/100001）、本地占位符转换、首次应用即选中、同名冲突拒绝、选中失败回滚报错、撤销回选、槽位填充优先级、织机关闭零改动、内置任务周期编译、任务覆盖不改原件、applied 合并保留 at、TT 管理器解析、织机缓存恢复、cards 钩子接线。
+集成用例覆盖：调参归一化 / 自定义参数往返 / 元指令注入 / 历史裁剪 / 采样覆盖 / 缓存标记 / 请求逐字节不变、库迁移幂等与织机字段保留、双容器同序（100000/100001）、本地占位符转换、首次应用即选中、同名冲突拒绝、选中失败回滚报错、撤销回选、槽位填充优先级、织机关闭零改动、内置任务周期编译、任务覆盖不改原件、applied 合并保留 at、TT 管理器解析、织机缓存恢复、cards 钩子接线。
 
 ## 已知差距
 

@@ -1,4 +1,4 @@
-// Ny Preset · 单插件统一入口（0.6.0）
+// Ny Preset · 单插件统一入口（0.6.1）
 // 独立运行：不依赖 Tavern Helper / LittleWhiteBox / Ny-bagu-remover；
 // 附件只作为"可选数据"写入预设的 extensions.tavern_helper.scripts，运行时由本插件自带。
 import { createPanel } from "./src/panel.js";
@@ -9,8 +9,10 @@ import { parsePreset, detectModel, makeHelperScript, attachHelperScripts } from 
 import { compilePreset, defaults } from "./src/options.js";
 import { compileTasks, applyTasks } from "./src/runtime.js";
 import { toHostRequest } from "./src/lwb.js";
+import { applyTuning, applyRequestOverrides, mergeTuning, trimHistory } from "./src/tuning.js";
+import { injectHeadPadding, stripLeakedInjected, recoverTextToolCall, dedupeSessionId } from "./src/twin-tail.js";
 
-export const VERSION = "0.6.0";
+export const VERSION = "0.6.1";
 export const SCHEMA = 3;
 export const PANEL_BUTTON_ID = "ny-preset-open";
 export const BUILTIN_PRESETS = ["Ny-Gemini-1.4.5_SogonSigon_1.json", "Ny-Claude-1.6.8_SogonSigon.json"];
@@ -33,7 +35,7 @@ export function tasksOf(preset) {
 }
 
 const libraryDefaults = () => ({
-  version: SCHEMA, presets: [], selectedId: null, scripts: [],
+  version: SCHEMA, enabled: true, presets: [], selectedId: null, scripts: [],
   appliedPresetName: null, applied: {}, loomEnabled: false, loom: {}, builtins: null, updatedAt: null,
 });
 
@@ -60,6 +62,8 @@ const itemDefaults = (item) => ({
   trim: typeof item?.trim === "boolean" ? item.trim : true,
   mergeEvery: item?.mergeEvery != null && Number.isFinite(Number(item.mergeEvery)) ? Number(item.mergeEvery) : 4,
   l2Every: item?.l2Every != null && Number.isFinite(Number(item.l2Every)) ? Number(item.l2Every) : 2,
+  // 高级调参（AP 面板能力）：白名单漏了它就会被迁移吞掉，面板改完一刷新就丢。
+  tuning: mergeTuning(item?.tuning),
 });
 
 /** 把任意历史版本库升级到当前 schema。幂等，纯函数。 */
@@ -72,6 +76,8 @@ export function migrateLibrary(raw) {
   if (!out.applied || typeof out.applied !== "object") out.applied = {};
   if (!out.loom || typeof out.loom !== "object") out.loom = {};
   out.loomEnabled = out.loomEnabled === true;
+  // 运行时总开关（面板头部 switch）：旧库缺省为启用；任务 / 摘要 / 卡片都受它控制，应用预设不受影响。
+  out.enabled = out.enabled !== false;
   const seen = new Set();
   out.presets = out.presets
     .filter((item) => item && typeof item === "object" && item.preset && Array.isArray(item.preset.prompts))
@@ -164,6 +170,7 @@ export function openPanel() {
       persist,
       announce,
       baseUrl: import.meta.url,
+      version: VERSION,
       compose: (item, scripts) => composePreset(item, scripts),
       tasksOf,
       onImportPreset: importPresetFile,
@@ -259,14 +266,49 @@ function guardedGenerate(ctx) {
     else if (prompt == null) request = options;
     else if (Array.isArray(prompt.messages)) request = toHostRequest(prompt);
     else request = prompt;
+    // AP 调参收口：所有生成（任务 / 织机 / 卡片摘要）都从这里出去。
+    request = tuneRequest(request, activeItem());
     const run = generateChain.then(() => ctx.generate(request));
     generateChain = run.then(() => null, () => null);
     return run;
   };
 }
 
+/** AP 调参的请求落地：采样覆盖 / 元指令 / 缓存标记 / 历史裁剪。
+ *  只在草稿带 tuning 时生效；默认全关 → 请求与 0.6.0 逐字节一致。 */
+export function tuneRequest(request, item) {
+  if (!request || typeof request !== "object" || Array.isArray(request)) return request;
+  const tuning = item?.tuning;
+  if (!tuning || typeof tuning !== "object" || Array.isArray(tuning)) return request;
+  const out = applyTuning(request, tuning);
+  if (Array.isArray(out.messages)) out.messages = trimHistory(out.messages, tuning.history);
+  applyTwinTail(out, tuning.twinTail);
+  return applyRequestOverrides(out, { sampling: tuning.sampling });
+}
+
+/** 双马尾能力抽取（默认全关）：垫片注入 → SESSION-ID 去重 → 输出清洗（对历史 assistant 文本）。
+ *  只在 tuning.twinTail 对应开关为 true 时改请求；关闭时对 out 零改动。 */
+export function applyTwinTail(out, twinTail) {
+  if (!out || typeof out !== "object" || !twinTail || typeof twinTail !== "object") return out;
+  const pad = typeof twinTail.paddingText === "string" ? twinTail.paddingText.trim() : "";
+  if (twinTail.padding === true && pad && Array.isArray(out.messages)) injectHeadPadding(out.messages, { systemText: pad, userText: pad });
+  if (Array.isArray(out.messages)) {
+    for (const m of out.messages) {
+      if (typeof m?.content !== "string") continue;
+      if (twinTail.dedupe === true) m.content = dedupeSessionId(m.content);
+      if (twinTail.cleaning === true && m.role === "assistant") m.content = stripLeakedInjected(m.content);
+      if (twinTail.recovery === true && m.role === "assistant") {
+        const hit = recoverTextToolCall(m.content);
+        if (hit && hit.content) m.content = hit.content;
+      }
+    }
+  }
+  return out;
+}
+
 /** 当前选中 Ny 预设的完整任务编译结果（含 LittleWhiteBox 声明式配置）；非 Ny 或无任何任务时返回 null。 */
 function profileTasks() {
+  if (getLibrary().enabled === false) return null;
   const item = activeItem();
   if (!item || !item.preset) return null;
   try {
@@ -279,7 +321,7 @@ function profileTasks() {
 /** 同步注入已缓存的语境摘要；无缓存或未启用时原样返回（失败保留原文）。 */
 export function applyLoom(chat, ctx = st()) {
   const item = activeItem();
-  if (!item || !getLibrary().loomEnabled) return false;
+  if (!item || !getLibrary().loomEnabled || getLibrary().enabled === false) return false;
   if (!loomModule?.getLoom) { void refreshLoom(ctx); return false; }
   try {
     const api = ensureLoom(loomModule, ctx);
@@ -296,7 +338,7 @@ export function applyLoom(chat, ctx = st()) {
 /** 异步刷新三级摘要（GENERATION_ENDED / MESSAGE_RECEIVED 后调用，失败静默保留原文）。 */
 export async function refreshLoom(ctx = st()) {
   const item = activeItem();
-  if (!item || !getLibrary().loomEnabled) return null;
+  if (!item || !getLibrary().loomEnabled || getLibrary().enabled === false) return null;
   try {
     const mod = await loadLoom();
     if (!mod?.getLoom) return null;
@@ -334,7 +376,7 @@ export async function syncBuiltins() {
 
 /** 把某条消息正文里的 Ny 卡片渲染成可点击交互；无 cards 模块或元素缺失时返回 0。 */
 export function renderMessageCards(messageId) {
-  if (typeof document === "undefined") return 0;
+  if (typeof document === "undefined" || getLibrary().enabled === false) return 0;
   const id = Number(messageId);
   // cards.render 接收整层 .mes 元素，内部自己定位 .mes_text。
   const el = document.querySelector(`#chat .mes[mesid="${id}"]`);
@@ -380,7 +422,7 @@ export function init() {
   else library = migrated.library;
   addMenuButton();
   const bus = ctx?.eventSource, types = ctx?.eventTypes ?? {};
-  const panelMounted = () => typeof document !== "undefined" && !!document.querySelector(".ny-preset-modal");
+  const panelMounted = () => !!panel?.isOpen?.();
   if (bus?.on) {
     const on = (type, fn) => { if (type) bus.on(type, fn); };
     on(types.APP_READY, () => { registerContext(st); addMenuButton(); if (panelMounted()) panel?.render(); });
@@ -399,6 +441,7 @@ export function init() {
 export function resetForTests() {
   try { runtimeHandle?.dispose?.(); } catch {}
   runtimeHandle = null;
+  try { panel?.close?.({ restoreFocus: false }); } catch {}
   panel = null;
   library = null;
   try { loomModule?.resetLoom?.(); } catch {}
@@ -410,10 +453,11 @@ export function resetForTests() {
 export function dispose() {
   try { runtimeHandle?.dispose?.(); } catch {}
   runtimeHandle = null;
+  try { panel?.close?.({ restoreFocus: false }); } catch {}
   panel = null;
 }
 
-const api = { init, wire, openPanel, getLibrary, applyToHost, commit, composePreset, migrateLibrary, syncBuiltins, refreshLoom, applyLoom, renderMessageCards, addMenuButton, tasksOf, setPlanRules, setConvert, activeItem, VERSION, SCHEMA, PANEL_BUTTON_ID };
+const api = { init, wire, openPanel, getLibrary, applyToHost, commit, composePreset, migrateLibrary, syncBuiltins, refreshLoom, applyLoom, renderMessageCards, addMenuButton, tasksOf, setPlanRules, setConvert, activeItem, tuneRequest, VERSION, SCHEMA, PANEL_BUTTON_ID };
 export default api;
 
 if (typeof document !== "undefined" && !globalThis.__NY_PRESET_NO_AUTO_INIT__) {

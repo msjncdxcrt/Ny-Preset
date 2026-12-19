@@ -1,15 +1,190 @@
-#ny-options summary{cursor:pointer;font-weight:600;padding:6px 0}
-#ny-preview,#ny-results{white-space:pre-wrap;overflow-wrap:anywhere;max-height:28vh;overflow:auto;line-height:1.75;padding:10px;background:#8881;border-radius:8px}
-#ny-options .ny-field:has(:checked){background:#a889ef20;border-color:#a889ef99}
-#ny-preset .ny-footer{position:sticky;bottom:0;background:var(--ny-panel);padding:10px;z-index:2}
-#ny-preset .ny-layout>*{min-width:0;overflow-wrap:anywhere}
-@media(max-width:720px){#ny-preset .ny-layout{display:block}#ny-preset .ny-footer{flex-wrap:wrap}#ny-preset .ny-status{width:100%}}
-#ny-preset{--ny-accent:#a889ef;--ny-ink:var(--SmartThemeBodyColor,#eee8f6);--ny-panel:var(--SmartThemeBlurTintColor,rgba(25,22,33,.98));width:min(1040px,96vw);max-height:92vh;overflow:auto;padding:20px;border:1px solid color-mix(in srgb,var(--ny-accent) 48%,transparent);border-radius:16px;background:var(--ny-panel);color:var(--ny-ink);font:14px/1.55 var(--mainFontFamily,system-ui);box-shadow:0 18px 64px #000a}#ny-preset *{box-sizing:border-box}#ny-preset h2,#ny-preset h3{margin:.2em 0 .65em}#ny-preset button,#ny-preset .ny-action{font:inherit;color:inherit;background:color-mix(in srgb,var(--ny-accent) 12%,transparent);border:1px solid color-mix(in srgb,var(--ny-accent) 42%,transparent);border-radius:8px;padding:8px 12px;cursor:pointer}#ny-preset button:hover,#ny-preset .ny-preset-choice.is-selected{background:color-mix(in srgb,var(--ny-accent) 35%,transparent)}#ny-preset .ny-head,#ny-preset .ny-footer,#ny-preset .ny-row{display:flex;align-items:center;gap:10px}#ny-preset .ny-head{justify-content:space-between;border-bottom:1px solid #8875a533;padding-bottom:12px;margin-bottom:15px}#ny-preset .ny-footer{position:sticky;bottom:-20px;justify-content:flex-end;padding:12px 0 0;background:var(--ny-panel)}#ny-preset .ny-layout{display:grid;grid-template-columns:minmax(190px,240px) 1fr;gap:16px}#ny-preset .ny-sidebar,#ny-preset .ny-card{border:1px solid #8875a533;border-radius:12px;padding:12px;margin:0 0 10px}#ny-preset .ny-sidebar button,#ny-preset .ny-sidebar .ny-action{display:block;width:100%;text-align:left;margin:5px 0}#ny-preset .ny-action{display:block}#ny-preset .ny-preset-choice{display:flex;flex-direction:column;gap:2px}#ny-preset .ny-preset-choice small,#ny-preset .ny-note{opacity:.72}#ny-preset .ny-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px}#ny-preset .ny-field{display:flex;align-items:flex-start;gap:8px;padding:8px;border:1px solid #8875a522;border-radius:9px;cursor:pointer}#ny-preset .ny-row{justify-content:space-betwe... (line truncated to 2000 chars)
-.ny-preset-modal{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;background:#0008;backdrop-filter:blur(3px)}
-.ny-preset-modal #ny-preset{max-height:92vh}
-#ny-preset .ny-status{flex:1;opacity:.78;overflow-wrap:anywhere}
-#ny-preset #ny-scripts{display:flex;flex-direction:column;gap:6px;margin-top:6px}
-#ny-preset .ny-field input[type=checkbox],#ny-preset .ny-field input[type=radio]{margin-top:.25em;flex:0 0 auto}
-#ny-preset textarea.text_pole{width:100%;min-height:4.5em;margin-top:4px}
-#ny-preset details>summary{cursor:pointer}
-#ny-preset .ny-card>p{opacity:.8;margin:.4em 0}
+/* Ny Preset · AP 风格面板
+   挂载与视觉对齐 advanced-preset：面板覆盖 ST 的 AI Response Configuration 抽屉 #left-nav-panel；
+   抽屉不存在时退化为 body 上的居中安全层 (#ny-preset.ny-standalone)。
+   内部三区：固定头部（logo/title/sub/switch/close）→ 固定 tabs → 可滚动 body → 固定 footer。 */
+
+/* 覆盖抽屉：只在面板作为抽屉直接子节点挂载时生效；ST 自己的子元素隐藏但保留主题底色 / 模糊。 */
+#left-nav-panel.ny-panel-covering { overflow: hidden !important; }
+#left-nav-panel.ny-panel-covering > :not(#ny-preset) { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }
+
+/* 设计令牌：跟随 ST 正文字色派生边框 / 表面 / 弱文字，主色沿用 AP 的品红→紫。 */
+#ny-preset.ny-panel {
+  --ny-primary: #c026d3;
+  --ny-primary-ink: color-mix(in srgb, var(--ny-primary) 78%, var(--ny-text));
+  --ny-accent: #a855f7;
+  --ny-on-primary: #fff;
+  --ny-text: var(--SmartThemeBodyColor, #eee8f6);
+  --ny-muted: color-mix(in srgb, var(--ny-text) 62%, transparent);
+  --ny-faint: color-mix(in srgb, var(--ny-text) 38%, transparent);
+  --ny-border: color-mix(in srgb, var(--ny-text) 15%, transparent);
+  --ny-surface: color-mix(in srgb, var(--ny-text) 4%, transparent);
+  --ny-surface-2: color-mix(in srgb, var(--ny-text) 8%, transparent);
+  --ny-tint: color-mix(in srgb, #d946ef 14%, transparent);
+  --ny-tint-line: color-mix(in srgb, #d946ef 55%, transparent);
+  --ny-panel-solid: var(--SmartThemeBlurTintColor, #1c1420);
+  --ny-danger: #f87171;
+  --ny-radius-sm: 6px; --ny-radius-md: 10px; --ny-radius-lg: 14px;
+  --ny-ring: 0 0 0 2px color-mix(in srgb, #d946ef 45%, transparent);
+  box-sizing: border-box;
+  color: var(--ny-text);
+  font: inherit;
+  line-height: 1.5;
+  text-align: left;
+  -webkit-font-smoothing: antialiased;
+}
+@supports (color: rgb(from red r g b)) {
+  #ny-preset.ny-panel { --ny-panel-solid: rgb(from var(--SmartThemeBlurTintColor, #1c1420) r g b / 1); }
+}
+#ny-preset.ny-panel *, #ny-preset.ny-panel *::before, #ny-preset.ny-panel *::after { box-sizing: border-box; }
+#ny-preset.ny-panel h3 { margin: 0; font-size: 1em; font-weight: 600; line-height: 1.35; }
+#ny-preset.ny-panel p { margin: 0; }
+#ny-preset.ny-panel [hidden] { display: none !important; }
+#ny-preset.ny-panel button, #ny-preset.ny-panel input, #ny-preset.ny-panel select, #ny-preset.ny-panel textarea { font: inherit; }
+#ny-preset.ny-panel button { text-transform: none; letter-spacing: normal; }
+#ny-preset.ny-panel svg { flex: none; width: 1.25em; height: 1.25em; vertical-align: middle; }
+
+/* ── 挂载布局 ─────────────────────────────────────────────────────────── */
+#ny-preset.ny-panel[data-mount="drawer"] {
+  position: absolute; z-index: 100; inset: 0; width: auto; max-width: none; height: auto; max-height: none; margin: 0;
+  display: flex; flex-direction: column; overflow: hidden; container: ny-panel / inline-size;
+  border: 0 !important; border-radius: inherit; background: transparent !important; box-shadow: none !important;
+  color: var(--ny-text);
+}
+/* fallback：没有抽屉的宿主 / 测试页，固定在视口居中，自带实底以免看穿到下层内容。 */
+.ny-preset-layer { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(8, 4, 12, 0.46); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
+#ny-preset.ny-panel.ny-standalone {
+  position: relative; width: min(640px, 96vw); height: min(780px, 92vh); height: min(780px, 92dvh); max-height: 92vh; max-height: 92dvh;
+  display: flex; flex-direction: column; overflow: hidden; container: ny-panel / inline-size;
+  border: 1px solid var(--ny-border); border-radius: var(--ny-radius-lg);
+  background: var(--ny-panel-solid); color: var(--ny-text); box-shadow: 0 18px 64px rgba(0, 0, 0, 0.5);
+}
+
+/* ── 头部 ─────────────────────────────────────────────────────────────── */
+#ny-preset .ny-panel-head { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 12px 12px 8px 16px; }
+#ny-preset .ny-panel-logo { display: grid; place-items: center; width: 2.1em; height: 2.1em; flex: none; border-radius: 10px; color: #fff; background: linear-gradient(135deg, #d946ef, #a855f7); box-shadow: 0 2px 10px rgba(217, 70, 239, 0.22); }
+#ny-preset .ny-panel-logo svg { width: 1.15em; height: 1.15em; }
+#ny-preset .ny-grow { flex: 1 1 auto; min-width: 0; }
+#ny-preset .ny-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ny-preset .ny-panel-title { font-weight: 700; font-size: 1.125em; line-height: 1.25; }
+#ny-preset .ny-panel-sub { margin-top: 1px; font-size: 0.75em; line-height: 1.4; color: var(--ny-muted); }
+#ny-preset .ny-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 2em; height: 2em; flex: none; padding: 0; border: 0; border-radius: var(--ny-radius-sm); background: transparent; color: var(--ny-muted); cursor: pointer; transition: background 0.15s, color 0.15s; }
+#ny-preset .ny-icon-btn:hover { background: var(--ny-surface-2); color: var(--ny-text); }
+#ny-preset .ny-icon-btn svg { width: 1.1em; height: 1.1em; }
+
+/* 开关（运行时总开关）：轨道 + 滑块，与 AP Switch 同形。 */
+#ny-preset .ny-switch { position: relative; display: inline-flex; width: 2.2em; height: 1.25em; flex: none; cursor: pointer; }
+#ny-preset .ny-switch input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+#ny-preset .ny-switch-track { position: relative; display: block; width: 100%; height: 100%; border: 1px solid var(--ny-border); border-radius: 999px; background: var(--ny-surface-2); transition: background 0.15s, border-color 0.15s; }
+#ny-preset .ny-switch-track::after { content: ""; position: absolute; top: 0.19em; left: 0.19em; width: 0.85em; height: 0.85em; border-radius: 50%; background: var(--ny-muted); transition: transform 0.18s, background 0.15s; }
+#ny-preset .ny-switch input:checked + .ny-switch-track { border-color: transparent; background: var(--ny-primary); }
+#ny-preset .ny-switch input:checked + .ny-switch-track::after { transform: translateX(0.95em); background: #fff; }
+#ny-preset .ny-switch input:focus-visible + .ny-switch-track { box-shadow: var(--ny-ring); }
+
+/* ── tabs ─────────────────────────────────────────────────────────────── */
+#ny-preset .ny-tabs { flex: none; display: flex; gap: 2px; padding: 0 12px; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid var(--ny-border); scrollbar-width: none; }
+#ny-preset .ny-tabs::-webkit-scrollbar { display: none; }
+#ny-preset .ny-tab { position: relative; display: flex; flex: 1 1 0; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 3.6em; padding: 8px 4px; border: 0; border-radius: 0; background: transparent; color: var(--ny-muted); cursor: pointer; font-size: 0.75em; line-height: 1.35; transition: color 0.15s; }
+#ny-preset .ny-tab:hover { color: var(--ny-text); }
+#ny-preset .ny-tab.on { color: var(--ny-primary-ink); font-weight: 600; }
+#ny-preset .ny-tab.on::after { content: ""; position: absolute; left: 20%; right: 20%; bottom: -1px; height: 2px; border-radius: 2px; background: var(--ny-primary); }
+#ny-preset .ny-tab:focus-visible { outline: none; box-shadow: inset var(--ny-ring); border-radius: var(--ny-radius-sm); }
+#ny-preset .ny-tab svg { width: 1.4em; height: 1.4em; }
+#ny-preset .ny-tab span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── 可滚动 body ──────────────────────────────────────────────────────── */
+#ny-preset .ny-panel-body { flex: 1 1 auto; min-height: 0; padding: 12px 16px 24px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ny-text) 24%, transparent) transparent; }
+#ny-preset .ny-panel-body:focus { outline: none; }
+#ny-preset .ny-panel-body::-webkit-scrollbar { width: 8px; }
+#ny-preset .ny-panel-body::-webkit-scrollbar-thumb { border-radius: 8px; background: color-mix(in srgb, var(--ny-text) 22%, transparent); }
+#ny-preset .ny-tab-panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+#ny-preset .ny-tab-panel[hidden] { display: none !important; }
+#ny-preset #ny-options, #ny-preset #ny-memory-pane, #ny-preset #ny-tasks-pane, #ny-preset #ny-rules-pane, #ny-preset #ny-debug-pane { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+/* ── 卡片 / 说明 ──────────────────────────────────────────────────────── */
+#ny-preset .ny-card { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--ny-border); border-radius: var(--ny-radius-md); background: var(--ny-surface); }
+#ny-preset .ny-card > h3 { margin-bottom: 8px; }
+#ny-preset .ny-note { margin: 8px 0 0; font-size: 0.8125em; line-height: 1.55; color: var(--ny-muted); overflow-wrap: anywhere; }
+#ny-preset .ny-card code { padding: 1px 4px; border-radius: 4px; background: var(--ny-surface-2); font-family: var(--monoFontFamily, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 0.92em; overflow-wrap: anywhere; }
+#ny-preset details.ny-card > summary { cursor: pointer; font-weight: 600; line-height: 1.4; user-select: none; }
+#ny-preset details.ny-card > summary:hover { color: var(--ny-primary-ink); }
+#ny-preset details.ny-card[open] > summary { margin-bottom: 8px; }
+
+/* ── 按钮 / 工具栏 ────────────────────────────────────────────────────── */
+#ny-preset .ny-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#ny-preset .ny-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 2.15em; margin: 0; padding: 4px 0.9em; border: 1px solid var(--ny-border); border-radius: var(--ny-radius-sm); background: var(--ny-surface); color: var(--ny-text); cursor: pointer; white-space: nowrap; font-size: 0.875em; line-height: 1.35; box-shadow: none; transition: background 0.15s, border-color 0.15s, color 0.15s; }
+#ny-preset .ny-btn:hover:not(:disabled) { background: var(--ny-surface-2); border-color: var(--ny-tint-line); }
+#ny-preset .ny-btn:focus-visible { outline: none; box-shadow: var(--ny-ring); }
+#ny-preset .ny-btn:disabled { opacity: 0.45; cursor: default; }
+#ny-preset .ny-action { cursor: pointer; }
+#ny-preset .ny-btn-primary { border-color: transparent; background: var(--ny-primary); color: var(--ny-on-primary); font-weight: 600; }
+#ny-preset .ny-btn-primary:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ny-primary) 86%, var(--ny-text)); }
+
+/* ── 预设库 ───────────────────────────────────────────────────────────── */
+#ny-preset .ny-presets { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+#ny-preset .ny-presets > .ny-note { margin-top: 0; }
+#ny-preset .ny-preset-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; margin: 0; padding: 10px 12px; border: 1px solid var(--ny-border); border-radius: var(--ny-radius-md); background: var(--ny-surface); color: var(--ny-text); text-align: left; cursor: pointer; font-size: 1em; line-height: 1.4; transition: border-color 0.15s, background 0.15s; }
+#ny-preset .ny-preset-choice:hover { border-color: color-mix(in srgb, var(--ny-primary) 40%, var(--ny-border)); background: var(--ny-surface-2); }
+#ny-preset .ny-preset-choice.is-selected { border-color: var(--ny-primary); background: var(--ny-tint); }
+#ny-preset .ny-preset-choice:focus-visible { outline: none; box-shadow: var(--ny-ring); }
+#ny-preset .ny-preset-choice b { font-weight: 600; overflow-wrap: anywhere; }
+#ny-preset .ny-preset-choice small { font-size: 0.75em; color: var(--ny-muted); }
+
+/* ── 选项组（radio / checkbox） ───────────────────────────────────────── */
+#ny-preset .ny-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); gap: 4px; }
+#ny-preset .ny-field { display: flex; align-items: flex-start; gap: 8px; min-width: 0; margin: 0; padding: 7px 8px; border: 1px solid transparent; border-radius: var(--ny-radius-sm); background: transparent; color: var(--ny-text); cursor: pointer; font-size: 0.9375em; line-height: 1.45; transition: background 0.12s, border-color 0.12s; }
+#ny-preset .ny-field:hover { background: var(--ny-surface-2); }
+#ny-preset .ny-field:has(:checked) { border-color: color-mix(in srgb, var(--ny-primary) 48%, transparent); background: var(--ny-tint); }
+#ny-preset .ny-field:has(input:focus-visible) { box-shadow: var(--ny-ring); }
+#ny-preset .ny-field input[type="checkbox"], #ny-preset .ny-field input[type="radio"] { flex: 0 0 auto; width: 1em; height: 1em; margin: 0.23em 0 0; accent-color: var(--ny-primary); cursor: pointer; }
+#ny-preset .ny-field > span { min-width: 0; overflow-wrap: anywhere; }
+#ny-preset .ny-field.ny-task-off { opacity: 0.5; cursor: default; }
+#ny-preset .ny-card > .ny-field { margin-top: 4px; }
+#ny-preset .ny-card > .ny-field + .ny-field { margin-top: 0; }
+
+/* ── 表单控件（长度 / 搜索 / 文本域） ─────────────────────────────────── */
+#ny-preset .ny-row { display: flex; align-items: center; gap: 8px 12px; min-width: 0; }
+#ny-preset .ny-wrap { flex-wrap: wrap; }
+#ny-preset .ny-row > label { display: inline-flex; align-items: center; gap: 6px; font-size: 0.875em; color: var(--ny-text); }
+#ny-preset select, #ny-preset input.ny-num, #ny-preset input.text_pole, #ny-preset textarea.text_pole { min-height: 2.1em; margin: 0; padding: 4px 8px; border: 1px solid var(--ny-border); border-radius: var(--ny-radius-sm); background: var(--ny-surface); color: var(--ny-text); font-size: 0.9375em; line-height: 1.4; outline: none; box-shadow: none; transition: border-color 0.15s, box-shadow 0.15s; }
+#ny-preset select:hover, #ny-preset input.ny-num:hover, #ny-preset input.text_pole:hover, #ny-preset textarea.text_pole:hover { border-color: color-mix(in srgb, var(--ny-text) 26%, transparent); }
+#ny-preset select:focus-visible, #ny-preset input.ny-num:focus-visible, #ny-preset input.text_pole:focus-visible, #ny-preset textarea.text_pole:focus-visible { border-color: var(--ny-primary); box-shadow: var(--ny-ring); }
+#ny-preset select:disabled, #ny-preset input:disabled, #ny-preset textarea:disabled { opacity: 0.5; cursor: default; }
+#ny-preset select { padding-right: 6px; cursor: pointer; }
+#ny-preset select option { background: var(--ny-panel-solid); color: var(--ny-text); }
+#ny-preset input.ny-num { width: 5.8em; text-align: right; font-variant-numeric: tabular-nums; }
+#ny-preset .ny-range { margin-top: 8px; color: var(--ny-muted); }
+#ny-preset .ny-group > .ny-row:not(.ny-range) { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ny-border); }
+#ny-preset textarea.text_pole { width: 100%; min-height: 5em; padding: 8px 10px; resize: vertical; line-height: 1.5; font-size: 0.875em; }
+#ny-preset input.text_pole { width: 100%; }
+#ny-preset #ny-search { margin-top: 10px; }
+#ny-preset .ny-memory-slot { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin-top: 8px; }
+#ny-preset .ny-memory-slot > span { font-size: 0.8125em; color: var(--ny-muted); overflow-wrap: anywhere; }
+#ny-preset #ny-preview, #ny-preset #ny-results { margin: 8px 0 0; padding: 10px; max-height: 28vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; font-family: var(--monoFontFamily, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 0.8125em; color: var(--ny-text); background: var(--ny-surface-2); border: 1px solid var(--ny-border); border-radius: var(--ny-radius-sm); }
+#ny-preset #ny-results { max-height: 24vh; }
+
+/* ── 任务 / 附件 / 调试 ───────────────────────────────────────────────── */
+#ny-preset .ny-task-list, #ny-preset #ny-scripts { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; min-width: 0; }
+#ny-preset #ny-scripts > .ny-note { margin-top: 0; }
+#ny-preset .ny-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: 0.8125em; line-height: 1.55; }
+#ny-preset .ny-kv-row { display: contents; }
+#ny-preset .ny-kv dt { color: var(--ny-muted); white-space: nowrap; }
+#ny-preset .ny-kv dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+
+/* ── 底部操作条 ───────────────────────────────────────────────────────── */
+#ny-preset .ny-footer { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 10px 16px; border-top: 1px solid var(--ny-border); background: color-mix(in srgb, var(--ny-text) 3%, transparent); }
+#ny-preset #ny-undo { flex: none; border-color: transparent; background: transparent; color: var(--ny-muted); }
+#ny-preset #ny-undo:hover:not(:disabled) { color: var(--ny-text); background: var(--ny-surface-2); }
+#ny-preset #ny-apply { flex: none; }
+#ny-preset .ny-status { flex: 1 1 auto; min-width: 0; font-size: 0.8125em; line-height: 1.45; color: var(--ny-muted); overflow-wrap: anywhere; }
+
+/* 窄抽屉（手机 / 窄侧栏）：状态单独占一行，按钮靠右。 */
+@container ny-panel (max-width: 370px) {
+  #ny-preset .ny-footer { flex-wrap: wrap; }
+  #ny-preset .ny-status { flex-basis: 100%; }
+  #ny-preset .ny-panel-body { padding: 10px 12px 20px; }
+  #ny-preset .ny-panel-head { padding: 10px 10px 6px 12px; }
+}
+@media (max-width: 520px) {
+  .ny-preset-layer { padding: 8px; }
+  #ny-preset.ny-panel.ny-standalone { width: 100%; height: 94dvh; max-height: 94dvh; }
+}
