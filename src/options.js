@@ -29,6 +29,11 @@ export function prepare(body,item){
   return body;
 }
 
+/** 0.8.0 原件模式：保留原任务的 commands、提示词、正则与宿主扩展；不注入本插件的正则计划或局部上下文标记。 */
+export function compileOriginalPreset(preset,item={}){
+  return composePreset(preset,{selections:item?.selections??item?.choices??{},replyMode:item?.replyMode,replyValue:item?.replyValue});
+}
+
 // 统一编译：手选/AP 配置 → 字数 → 双容器同序 → 去八股正则。保留原件提示词、正则与采样参数。
 export function compilePreset(preset,item={}){
   const body=composePreset(preset,{

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import * as entry from '../index.js';
 import fs from 'node:fs';
 import { fill } from '../src/context.js';
+import { toQuietConfig } from '../src/lwb.js';
 import { undoActivate } from '../src/host.js';
 import { __resetHost } from '../src/host.js';
 import { createPanel, taskRows, setTaskOverride, mergeApplied } from '../src/panel.js';
@@ -67,8 +68,8 @@ test('库迁移幂等且补默认字段', () => {
   assert.deepEqual(second.library, first.library);
 });
 
-test('composePreset 写满两个顺序容器并转本地占位符', () => {
-  const body = entry.composePreset(item());
+test('composePreset 写满两个顺序容器并转本地占位符（legacy 路线）', () => {
+  const body = entry.composePreset(item(), [], { engine: 'legacy' });
   const groups = body.prompt_order;
   const ids = groups.map((g) => g.order.map((o) => o.identifier));
   assert.equal(ids.length >= 2, true);
@@ -148,6 +149,7 @@ test('真实入口 wire 把 cards 钩子接到 renderCards/cleanup', async () =>
   try {
     const claude = JSON.parse(fs.readFileSync('presets/Ny-Claude-1.6.8_SogonSigon.json', 'utf8'));
     host.ctx.extensionSettings.nyPreset = entry.migrateLibrary({ presets: [{ id: 'c', name: 'C', preset: claude }] }).library;
+    host.ctx.extensionSettings.nyPreset.engine = 'legacy'; // 旧 wire 自写钩子的回归
     // 模拟酒馆里当前选中该 Ny 预设，并刷新入口模块的库缓存（前面的用例可能已改过它）。
     host.selected.name = 'Ny · C';
     await entry.commit('Ny · C', { prompts: [], prompt_order: [] }, {}, { st: host.ctx });
@@ -168,23 +170,62 @@ test('真实入口 wire 把 cards 钩子接到 renderCards/cleanup', async () =>
   } finally { delete globalThis.document; }
 });
 
-test('guardedGenerate：LWB 任务请求展开为宿主顶层 messages/采样参数，织机两参保持 prompt', async () => {
+test('guardedGenerate：只走静默 generateRaw，任务转 ordered_prompts，织机字符串作为唯一 user 消息，原生 ctx.generate 永不被调用', async () => {
   const host = makeHost();
   const seen = [];
-  host.ctx.generate = async (req) => { seen.push(req); return 'ok'; };
-  const { guarded } = entry.debugAdapters();
-  const gen = guarded(host.ctx);
-  await gen({ role: 'sigon', messages: [{ role: 'user', text: 'hi' }], temperature: 0, top_p: 0, top_k: 0, plus: undefined, api: { provider: 'st', model: 'm' } });
-  await gen('织机提示词', { level: 1, segmentId: 's1' });
-  assert.deepEqual(seen[0].messages, [{ role: 'user', text: 'hi' }]);
-  assert.equal(seen[0].temperature, 0);
-  assert.equal(seen[0].top_p, 0);
-  assert.equal(seen[0].top_k, 0);
-  assert.equal(seen[0].model, 'm');
-  assert.equal(seen[0].api.provider, 'st');
-  assert.equal(seen[1].prompt, '织机提示词');
-  assert.equal(seen[1].level, 1);
-  assert.equal(seen[1].segmentId, 's1');
+  host.ctx.generate = async () => { throw new Error('不得调用普通聊天生成'); };
+  const prev = globalThis.TavernHelper;
+  globalThis.TavernHelper = { async generateRaw(config) { seen.push(config); return 'ok'; }, stopGenerationById() { return true; } };
+  try {
+    const { guarded } = entry.debugAdapters();
+    const gen = guarded(host.ctx);
+    await gen({ role: 'sigon', messages: [{ role: 'user', text: 'hi' }, { role: 'assistant', text: 'yo' }], temperature: 0, top_p: 0, top_k: 0, plus: undefined, api: { provider: 'st', model: '点赞了', url: '点赞了吗' } });
+    await gen('织机提示词', { level: 1, segmentId: 's1' });
+    assert.deepEqual(seen[0].ordered_prompts, [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'yo' }]);
+    assert.equal(seen[0].should_silence, true);
+    assert.equal(seen[0].should_stream, false);
+    assert.deepEqual(seen[0].custom_api, { temperature: 0 }, 'top_p/top_k 的 0 是非法占位，不转发');
+    assert.equal(seen[0].model, undefined, '原件 api.model 元数据不能充作真实模型');
+    assert.ok(String(seen[0].generation_id).startsWith('ny-'));
+    assert.deepEqual(seen[1].ordered_prompts, [{ role: 'user', content: '织机提示词' }]);
+    assert.equal(seen[1].should_silence, true);
+    assert.equal(seen[1].level, undefined, '织机元数据不混入宿主生成配置');
+    // 无静默接口时必须拒绝，不能退回会写聊天的 ctx.generate。
+    delete globalThis.TavernHelper;
+    await assert.rejects(() => guarded(host.ctx)({ role: 'sigon', messages: [{ role: 'user', text: 'x' }] }), /静默生成接口/);
+  } finally { if (prev === undefined) delete globalThis.TavernHelper; else globalThis.TavernHelper = prev; }
+});
+test('toQuietConfig：只产出静默原始消息与合法采样，不泄露原件假连接元数据', () => {
+  const c = toQuietConfig({ messages: [{ role: 'tool', content: 'ignored-role' }, { role: 'assistant', content: [{ text: 'a' }, { text: 'b' }] }, { role: 'user', text: 'yo' }, null], topP: 0.8, top_p: 0.3, top_k: 0, temperature: 1, max_tokens: 500, presence_penalty: 9, repetitionPenalty: 1.1, api: { provider: 'openai', url: 'https://not-real.invalid', model: 'fake' } }, { generation_id: 'ny-x' });
+  assert.deepEqual(c.ordered_prompts, [{ role: 'user', content: 'ignored-role' }, { role: 'assistant', content: 'a\nb' }, { role: 'user', content: 'yo' }]);
+  assert.deepEqual(c.custom_api, { temperature: 1, top_p: 0.3, max_tokens: 500 });
+  assert.equal(c.should_silence, true);
+  assert.equal(c.should_stream, false);
+  assert.equal(c.generation_id, 'ny-x');
+  assert.equal(c.model, undefined);
+  assert.equal(c.api, undefined);
+  assert.ok(!JSON.stringify(c).includes('not-real.invalid'));
+});
+
+test('guardedGenerate：取消可中止真实静默请求，迟到响应被拒绝', async () => {
+  const host = makeHost();
+  const seen = [];
+  const stops = [];
+  let release;
+  const prev = globalThis.TavernHelper;
+  globalThis.TavernHelper = {
+    generateRaw(config) { seen.push(config); return new Promise((resolve) => { release = () => resolve('迟到结果'); }); },
+    stopGenerationById(id) { stops.push(id); release?.(); return true; },
+  };
+  try {
+    const gen = entry.debugAdapters().guarded(host.ctx);
+    const ac = new AbortController();
+    const pending = gen('长文', { signal: ac.signal });
+    while (!seen.length) await new Promise((r) => setTimeout(r, 1));
+    ac.abort();
+    await assert.rejects(pending, (err) => err.name === 'AbortError');
+    assert.deepEqual(stops, [seen[0].generation_id]);
+  } finally { if (prev === undefined) delete globalThis.TavernHelper; else globalThis.TavernHelper = prev; }
 });
 
 test('itemDefaults 保留织机六字段且二次迁移幂等', () => {
@@ -241,15 +282,21 @@ test('任务开关写 item.tasks 覆盖、不污染预设原件，编译后 disa
   assert.equal(after.find(r => r.role === 'archive' && r.kind === 'main').checked, true);
   // 独立模式（localMode:true）的副本会被 convertForLocal 删掉 scheduledTasks；
   // 宿主保留任务段的兼容模式（localMode:false）下直接检查编译副本的 disabled/interval。
-  const body = entry.composePreset({ ...it, localMode: false });
+  const body = entry.composePreset({ ...it, localMode: false }, [], { engine: 'legacy' });
   const pick = (p, name) => rawTasks(p).find(t => t.name === name);
   assert.equal(pick(body, 'NY-Sigon主程序').disabled, true);
   assert.equal(pick(body, 'NY-Sogon').disabled, true);
   assert.equal(pick(body, 'NY-Sogon主程序').disabled, false);
   assert.equal(pick(body, 'NY-Sigon').disabled, false);
   assert.equal(pick(body, 'NY-Sigon主程序').interval, 10);
-  const plain = entry.composePreset({ ...it, tasks: {}, localMode: false });
+  const plain = entry.composePreset({ ...it, tasks: {}, localMode: false }, [], { engine: 'legacy' });
   assert.equal(pick(plain, 'NY-Sigon主程序').disabled, false, '无覆盖时沿用原件');
+  // 0.8.0 默认原界面路线：同一带覆盖的 item 编译后不改写任务启用状态与周期，任务原样留在副本中。
+  const original = entry.composePreset({ ...it, localMode: false }, [], { engine: 'original' });
+  assert.equal(pick(original, 'NY-Sigon主程序').disabled, false, '原界面路线不套用自写 task 覆盖');
+  assert.equal(pick(original, 'NY-Sigon主程序').interval, 10);
+  assert.equal(pick(original, 'NY-Sigon').disabled, false);
+  assert.equal(Array.isArray(original.prompts), true);
   assert.equal(pick(gemini, 'NY-Sigon主程序').disabled, false, '多次编译后原件仍启用');
   assert.throws(() => setTaskOverride(it, 'bogus', 'main', true));
   assert.throws(() => setTaskOverride(it, 'sigon', 'other', true));

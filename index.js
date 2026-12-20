@@ -1,18 +1,21 @@
-// Ny Preset · 单插件统一入口（0.6.1）
+// Ny Preset · 单插件统一入口（0.8.0 原界面优先候选）
 // 独立运行：不依赖 Tavern Helper / LittleWhiteBox / Ny-bagu-remover；
 // 附件只作为"可选数据"写入预设的 extensions.tavern_helper.scripts，运行时由本插件自带。
-import { createPanel } from "./src/panel.js";
+import { createPanel, diag, applyCustomParams, archiveEntries, archiveRecallText } from "./src/panel.js";
 import { activate, announce, loadLibrary, resolveManager, saveLibrary, st } from "./src/host.js";
 import { boot } from "./src/bootstrap.js";
 import { convert, register as registerContext, renderCards, setHooks } from "./src/context.js";
 import { parsePreset, detectModel, makeHelperScript, attachHelperScripts } from "./src/model.js";
-import { compilePreset, defaults } from "./src/options.js";
-import { compileTasks, applyTasks } from "./src/runtime.js";
-import { toHostRequest } from "./src/lwb.js";
+import { compilePreset, compileOriginalPreset, defaults } from "./src/options.js";
+import { compileTasks, applyTasks, resetTaskBoard, resetAllTaskBoards } from "./src/runtime.js";
+import { mountTaskBar } from "./src/task-ui.js";
+import { mountNativePanel, closeAllNativePanels, NATIVE_PANEL_ROLES } from "./src/native-console.js";
+import { toHostRequest, toQuietConfig } from "./src/lwb.js";
 import { applyTuning, applyRequestOverrides, mergeTuning, trimHistory } from "./src/tuning.js";
 import { injectHeadPadding, stripLeakedInjected, recoverTextToolCall, dedupeSessionId } from "./src/twin-tail.js";
+import { activateOriginalEngine, getOriginalEngineState, resetOriginalEngineForTests, UPSTREAM as ORIGINAL_UPSTREAM } from "./src/legacy-engine.js";
 
-export const VERSION = "0.6.1";
+export const VERSION = "0.8.0";
 export const SCHEMA = 3;
 export const PANEL_BUTTON_ID = "ny-preset-open";
 export const BUILTIN_PRESETS = ["Ny-Gemini-1.4.5_SogonSigon_1.json", "Ny-Claude-1.6.8_SogonSigon.json"];
@@ -37,6 +40,8 @@ export function tasksOf(preset) {
 const libraryDefaults = () => ({
   version: SCHEMA, enabled: true, presets: [], selectedId: null, scripts: [],
   appliedPresetName: null, applied: {}, loomEnabled: false, loom: {}, builtins: null, updatedAt: null,
+  // 0.8.0 默认走原版界面/原引擎；仅测试或显式回退才用 0.7 的自写运行时。
+  engine: "original",
 });
 
 const itemDefaults = (item) => ({
@@ -62,6 +67,10 @@ const itemDefaults = (item) => ({
   trim: typeof item?.trim === "boolean" ? item.trim : true,
   mergeEvery: item?.mergeEvery != null && Number.isFinite(Number(item.mergeEvery)) ? Number(item.mergeEvery) : 4,
   l2Every: item?.l2Every != null && Number.isFinite(Number(item.l2Every)) ? Number(item.l2Every) : 2,
+  keepFirst: item?.keepFirst != null && Number.isFinite(Number(item.keepFirst)) ? Math.max(0, Math.trunc(Number(item.keepFirst))) : 1,
+  injectAt: item?.injectAt === "system-start" ? "system-start" : "system-end",
+  auto: item?.auto !== false,
+  origin: item?.origin === "custom" ? "custom" : (item?.origin ?? undefined),
   // 高级调参（AP 面板能力）：白名单漏了它就会被迁移吞掉，面板改完一刷新就丢。
   tuning: mergeTuning(item?.tuning),
 });
@@ -76,6 +85,7 @@ export function migrateLibrary(raw) {
   if (!out.applied || typeof out.applied !== "object") out.applied = {};
   if (!out.loom || typeof out.loom !== "object") out.loom = {};
   out.loomEnabled = out.loomEnabled === true;
+  out.engine = out.engine === "legacy" ? "legacy" : "original";
   // 运行时总开关（面板头部 switch）：旧库缺省为启用；任务 / 摘要 / 卡片都受它控制，应用预设不受影响。
   out.enabled = out.enabled !== false;
   const seen = new Set();
@@ -99,6 +109,10 @@ export function migrateLibrary(raw) {
 export function composePreset(item, scripts = [], options = {}) {
   if (!item?.preset) throw Error("预设为空");
   const base = scripts.length ? attachHelperScripts(item.preset, scripts) : structuredClone(item.preset);
+  // 0.8.0 原界面优先：应用副本保留原任务的 scheduledTasks / commands / 脚本扩展字段与原有正则，
+  // 只让 Ny 外壳的选择组与字数作用于提示词；不转成独立上下文、不改写任务开关。
+  const legacy = options.engine === "legacy" || (options.engine == null && getLibrary().engine === "legacy");
+  if (!legacy) return compileOriginalPreset(base, item);
   // 编译层统一负责：手选 → 字数 → 双容器同序（100000/100001）→ 去八股正则。
   // 任务开关按 item.tasks 覆盖写回编译副本的 prompt_order（原件不动；未匹配的角色保持原样）。
   const compiled = compilePreset(base, item);
@@ -109,6 +123,9 @@ export function composePreset(item, scripts = [], options = {}) {
   if (item.localMode !== false && options.convert !== false) convertForLocal(body);
   return body;
 }
+
+/** 是否走 0.8.0 原界面/原引擎路线（默认）；库内 engine === "legacy" 仅供回退与旧回归。 */
+export function isOriginalRoute() { return getLibrary().engine !== "legacy"; }
 
 let convertForLocal = convert;
 export function setConvert(fn) { convertForLocal = typeof fn === "function" ? fn : convert; }
@@ -145,6 +162,7 @@ export async function commit(name, body, profile = {}, deps = {}) {
 
 let panel = null;
 let library = null;
+const nativePanels = new Map();
 
 function persist(lib) {
   library = lib;
@@ -163,7 +181,28 @@ export function activeItem() {
   return getLibrary().presets.find((p) => presetNameOf(p) === name) ?? null;
 }
 
+/** 打开 Ny-Sigon / Ny-Sogon / NY-档案馆 各自的原生式任务控制台。仅打开界面，不触发生成。 */
+export function openNativeTaskPanel(role) {
+  if (!NATIVE_PANEL_ROLES.includes(role) || typeof document === "undefined") return null;
+  try { panel?.close?.({ restoreFocus: false }); } catch (e) {}
+  const key = document;
+  let bag = nativePanels.get(key);
+  if (!bag) { bag = new Map(); nativePanels.set(key, bag); }
+  let inst = bag.get(role);
+  if (!inst) {
+    inst = mountNativePanel({ document, role, controller: taskController(), getTask: (r) => taskController().getTask(r), updateConfig: (r, patch) => taskController().updateConfig(r, patch), onChanged: () => { try { taskBar?.update?.(); } catch (e) {} } });
+    bag.set(role, inst);
+  }
+  try { inst.open(); taskBar?.update?.(); } catch (e) { console.error("[Ny Preset] native task panel", e); }
+  return inst;
+}
+export function closeNativeTaskPanels() {
+  if (typeof document === "undefined") return 0;
+  try { return closeAllNativePanels(document); } catch { return 0; }
+}
+
 export function openPanel() {
+  closeNativeTaskPanels();
   if (!panel) {
     panel = createPanel({
       getLibrary,
@@ -176,6 +215,9 @@ export function openPanel() {
       onImportPreset: importPresetFile,
       onImportScript: importScriptFile,
       onApply: (name, body, profile) => commit(name, body, profile),
+      controller: taskController(),
+      onRuntimeChange: () => { try { taskBar?.update?.(); } catch (e) {} },
+      nativeLoom: () => loomController(),
     });
   }
   panel.open();
@@ -227,9 +269,11 @@ export function addMenuButton() {
 
 // ── 运行时接线（可选模块，缺失时降级为纯预设模式） ─────────────────────
 let runtimeHandle = null;
+let taskBar = null;
 let loomApi = null;
 let runtimeModule = null;
 let generateChain = Promise.resolve();
+let quietSeq = 0;
 
 const loomKey = (chatId, name) => `${chatId ?? "default"}::${name}`;
 let loomModule = null;
@@ -247,20 +291,37 @@ function ensureLoom(mod, ctx) {
   mod.setGenerator(guardedGenerate(ctx ?? st()));
   mod.configure({
     levels: Number.isFinite(item.levels) ? item.levels : 3,
+    mergeEvery: Number.isFinite(item.mergeEvery) ? item.mergeEvery : 4,
+    l2Every: Number.isFinite(item.l2Every) ? item.l2Every : 2,
     keepLastAi: Number.isFinite(item.keepLastAi) ? item.keepLastAi : 4,
     coverageMin: Number.isFinite(item.coverageMin) ? item.coverageMin : 0.6,
     budget: Number.isFinite(item.budget) ? item.budget : 800,
+    keepFirst: Number.isFinite(item.keepFirst) ? Math.max(0, Math.trunc(item.keepFirst)) : 1,
+    trim: item.trim !== false,
+    injectAt: item.injectAt === "system-start" ? "system-start" : "system-end",
+    auto: item.auto !== false,
+    enabled: getLibrary().loomEnabled !== false,
   });
   return mod.getLoom(mod.loadStore(getLibrary().loomStore, new Map()));
 }
 
-/** 包装 ctx.generate，禁止重入：任务/织机内部生成期间不再触发新任务。
- *  织机走两参 (promptString, options)；LWB 任务走单参对象 { messages, ...gen, ...api }，此处展开为宿主 ctx.generate 的顶层参数。 */
+/** 解析静默生成传输。绝不调用原生 ctx.generate：该入口会驱动普通聊天生成并把结果写入当前聊天。
+ *  只用 TavernHelper.generateRaw(ordered_prompts, should_silence) 或明确的 ctx.generateRaw。 */
+function quietTransport(ctx) {
+  const th = globalThis.TavernHelper;
+  if (th && typeof th.generateRaw === "function") return { raw: th.generateRaw.bind(th), stop: typeof th.stopGenerationById === "function" ? th.stopGenerationById.bind(th) : null };
+  if (ctx && typeof ctx.generateRaw === "function") return { raw: ctx.generateRaw.bind(ctx), stop: typeof ctx.stopGenerationById === "function" ? ctx.stopGenerationById.bind(ctx) : null };
+  return null;
+}
+
+/** 包装静默生成并串行排队：任务/织机内部生成期间不触发自身自动任务、不写聊天楼层。
+ *  织机走两参 (promptString, options)；LWB 任务走单参对象 { messages, ...gen, ...api }，转换为 generateRaw 的 ordered_prompts。 */
 function guardedGenerate(ctx) {
-  // 串行队列，不丢帧：旧实现 busyGenerate 直接返回 null，织机 warm 的并发分段生成被丢弃
-  // （13 段只剩 1 段摘要）→ 覆盖率永远不达标 → apply 永远 keep_raw。排队后每段都会生成。
+  // 串行队列，不丢帧：织机 warm 并发分段必须全部分析，否则覆盖率不达标。
   return (prompt, options) => {
-    if (typeof ctx?.generate !== "function") return Promise.resolve(null);
+    const transport = quietTransport(ctx);
+    if (!transport) return Promise.reject(new Error("当前宿主未提供静默生成接口 TavernHelper.generateRaw，已拒绝发起会写入聊天的普通生成"));
+    const signal = (prompt && typeof prompt === "object" && prompt.signal) || (options && typeof options === "object" && options.signal) || null;
     let request;
     if (typeof prompt === "string") request = { prompt, ...(options ?? {}) };
     else if (prompt == null) request = options;
@@ -268,7 +329,22 @@ function guardedGenerate(ctx) {
     else request = prompt;
     // AP 调参收口：所有生成（任务 / 织机 / 卡片摘要）都从这里出去。
     request = tuneRequest(request, activeItem());
-    const run = generateChain.then(() => ctx.generate(request));
+    try { diag.request(request, { preset: activeName() || activeItem()?.name || "", tuning: activeItem()?.tuning || null, quiet: true }); } catch (e) { diag.error("请求记录", e); }
+    const generationId = "ny-" + Date.now().toString(36) + "-" + (++quietSeq).toString(36);
+    const config = toQuietConfig(request, { generation_id: generationId });
+    config.generation_id = generationId;
+    const run = generateChain.then(async () => {
+      if (signal?.aborted) throw Object.assign(new Error("生成已取消"), { name: "AbortError" });
+      const onAbort = () => { try { transport.stop?.(generationId); } catch (e) { try { diag.error("停止生成", e); } catch {} } };
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+      try {
+        const out = await transport.raw(config);
+        if (signal?.aborted) throw Object.assign(new Error("生成已取消"), { name: "AbortError" });
+        if (typeof out === "string") return out;
+        if (out && typeof out.content === "string") return out.content;
+        return out == null ? "" : String(out);
+      } finally { signal?.removeEventListener?.("abort", onAbort); }
+    });
     generateChain = run.then(() => null, () => null);
     return run;
   };
@@ -283,6 +359,7 @@ export function tuneRequest(request, item) {
   const out = applyTuning(request, tuning);
   if (Array.isArray(out.messages)) out.messages = trimHistory(out.messages, tuning.history);
   applyTwinTail(out, tuning.twinTail);
+  applyCustomParams(out, tuning.customParams);
   return applyRequestOverrides(out, { sampling: tuning.sampling });
 }
 
@@ -336,6 +413,33 @@ export function applyLoom(chat, ctx = st()) {
 }
 
 /** 异步刷新三级摘要（GENERATION_ENDED / MESSAGE_RECEIVED 后调用，失败静默保留原文）。 */
+/** 原生织机控制面：配置当前生效预设、装载持久缓存后返回核心实例。 */
+export function loomController() {
+  if (!loomModule?.getLoom) return null;
+  try { return ensureLoom(loomModule, st()); } catch (e) { diag.error("织机控制面", e); return null; }
+}
+
+/** 本地档案召回：只在当前 Ny 预设独立运行、召回不为 none 时，把匹配档案作为独立 system 消息插入最后一条用户消息之前。 */
+export function injectArchiveRecall(payload, ctx = st()) {
+  const lib = getLibrary(); const item = activeItem();
+  if (!item || lib.enabled === false || item.localMode === false || !Array.isArray(payload?.chat)) return 0;
+  const mode = item.budgetMode ?? "atMost"; const budget = Number(item.budget) || 0;
+  if (mode === "none" || budget <= 0) return 0;
+  const name = presetNameOf(item); const id = ctx?.chatId ?? ctx?.getCurrentChatId?.();
+  const entries = archiveEntries(lib, name, id == null || id === "" ? "local" : String(id));
+  if (!entries.length) return 0;
+  if (payload.chat.some((m) => typeof m?.content === "string" && m.content.includes("【Ny 档案馆 · 本地档案摘录】"))) return 0;
+  const history = Array.isArray(ctx?.chat) ? ctx.chat : [];
+  const lastUser = history.findLast?.((m) => m?.is_user) ?? history.findLast?.((m) => m?.role === "user");
+  const payloadUser = payload.chat.findLast?.((m) => m?.role === "user");
+  const query = String(lastUser?.mes ?? lastUser?.content ?? payloadUser?.content ?? "");
+  const text = archiveRecallText(entries, query, budget, mode); if (!text) return 0;
+  let idx = payload.chat.findLastIndex((m) => m?.role === "user"); if (idx < 0) idx = payload.chat.length;
+  payload.chat.splice(idx, 0, { role: "system", content: text });
+  diag.event("档案召回", name + " · " + Array.from(text).length + " 字");
+  return Array.from(text).length;
+}
+
 export async function refreshLoom(ctx = st()) {
   const item = activeItem();
   if (!item || !getLibrary().loomEnabled || getLibrary().enabled === false) return null;
@@ -352,6 +456,26 @@ export async function refreshLoom(ctx = st()) {
     persist(lib);
     return true;
   } catch { return null; }
+}
+
+/** 原版路线的全新安装：自动把两份原预设装入本地库，用户只需选一份并应用，避免重装后任务按钮空白。 */
+async function seedOriginalBuiltins() {
+  const lib = getLibrary();
+  const missing = BUILTIN_PRESETS.filter((name) => !lib.presets.some((p) => p.filename === name));
+  if (!missing.length) return 0;
+  let added = 0;
+  for (const name of missing) {
+    try {
+      const res = await fetch(new URL("presets/" + name, import.meta.url));
+      if (!res.ok) continue;
+      const preset = parsePreset(await res.text());
+      const model = detectModel(preset, name);
+      lib.presets.push(itemDefaults({ id: model + ":" + name, name: name.replace(/\.json$/i, ""), model, preset, filename: name, tasks: tasksOf(preset), localMode: true, origin: "builtin" }));
+      added++;
+    } catch (e) { console.error("[Ny Preset] seed builtin", name, e); }
+  }
+  if (added) { lib.selectedId = lib.selectedId || lib.presets[0]?.id || null; persist(lib); }
+  return added;
 }
 
 /** 首次运行/版本变化时刷新内置双预设数据（离线时保留旧数据）。 */
@@ -389,8 +513,150 @@ export function debugAdapters() {
   return { profileTasks, guarded: (ctx) => guardedGenerate(ctx) };
 }
 
+/** 面板与按钮条共用的任务控制面：始终代理到当前 runtimeHandle（重载后仍有效）。
+ *  subscribe 在运行时尚未建立时也先登记，待 wire() 建好 runtimeHandle 后自动补订阅，
+ *  避免面板/任务条先于 wire 挂载时永久收不到状态更新。 */
+const controllerListeners = new Set();
+const liveControllerOffs = new Map();
+let controllerFacade = null;
+function bindControllerListeners() {
+  for (const off of liveControllerOffs.values()) { try { off?.(); } catch (e) {} }
+  liveControllerOffs.clear();
+  if (!runtimeHandle || typeof runtimeHandle.subscribe !== "function") return;
+  for (const fn of controllerListeners) {
+    try { const off = runtimeHandle.subscribe(fn); if (typeof off === "function") liveControllerOffs.set(fn, off); } catch (e) {}
+  }
+}
+function notifyControllerListeners() { for (const fn of [...controllerListeners]) { try { fn(); } catch (e) {} } }
+export function taskController() {
+  if (controllerFacade) return controllerFacade;
+  const roles = new Set(["sigon", "sogon", "archive"]);
+  const plain = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  const textList = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string").slice(0, 80) : null;
+  /** 持久化用户对某个角色任务的覆盖；原件与发布文件不修改，只写 Ny 自己的 library。 */
+  const updateConfig = (role, patch = {}) => {
+    if (!roles.has(role)) return { ok: false, error: "未知角色：" + role };
+    if (!plain(patch)) return { ok: false, error: "配置必须是对象" };
+    const item = activeItem();
+    if (!item) return { ok: false, error: "请先选中并应用一份 Ny 预设" };
+    const next = {};
+    if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
+    if (typeof patch.buttonEnabled === "boolean") next.buttonEnabled = patch.buttonEnabled;
+    if (patch.interval !== undefined) {
+      const n = Number(patch.interval);
+      if (!Number.isFinite(n) || n < 0 || n > 100000) return { ok: false, error: "周期应为 0–100000 的整数" };
+      next.interval = Math.trunc(n);
+    }
+    if (patch.timing !== undefined) {
+      if (!["any_message", "after_ai", "chat_changed"].includes(patch.timing)) return { ok: false, error: "未知触发时机" };
+      next.timing = patch.timing;
+    }
+    if (patch.scaffold !== undefined) {
+      if (!Array.isArray(patch.scaffold) || patch.scaffold.length > 80) return { ok: false, error: "脚手架必须是不超过 80 段的数组" };
+      const segs = [];
+      for (const seg of patch.scaffold) {
+        if (!plain(seg) || typeof seg.text !== "string" || !["system", "user", "assistant"].includes(seg.role || "user")) return { ok: false, error: "脚手架段包含无效角色或文本" };
+        segs.push({ role: seg.role || "user", text: seg.text });
+      }
+      next.scaffold = segs;
+    }
+    if (patch.userPref !== undefined) {
+      if (!plain(patch.userPref)) return { ok: false, error: "用户偏好格式无效" };
+      next.userPref = { enabled: patch.userPref.enabled === true, text: String(patch.userPref.text ?? ""), before: String(patch.userPref.before ?? ""), after: String(patch.userPref.after ?? ""), insertAt: Math.max(0, Math.min(100, Math.trunc(Number(patch.userPref.insertAt) || 0))) };
+    }
+    if (patch.gen !== undefined) {
+      if (!plain(patch.gen)) return { ok: false, error: "采样参数格式无效" };
+      const gen = {};
+      for (const [k, v] of Object.entries(patch.gen)) {
+        if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k)) continue;
+        if (typeof v === "number" && Number.isFinite(v)) gen[k] = v;
+        else if (typeof v === "boolean" || typeof v === "string") gen[k] = v;
+      }
+      next.gen = gen;
+    }
+    if (patch.extractRegex !== undefined) {
+      if (typeof patch.extractRegex !== "string" || patch.extractRegex.length > 2000) return { ok: false, error: "抽取正则格式无效" };
+      next.extractRegex = patch.extractRegex;
+    }
+    if (patch.clean !== undefined) {
+      if (!plain(patch.clean)) return { ok: false, error: "清理配置格式无效" };
+      next.clean = { anchors: textList(patch.clean.anchors) || [], blockTags: textList(patch.clean.blockTags) || [], stripComments: patch.clean.stripComments === true };
+    }
+    if (!Object.keys(next).length) return { ok: false, error: "没有可保存的配置字段" };
+    const lib = getLibrary();
+    const old = plain(item.tasks?.[role]) ? item.tasks[role] : {};
+    item.tasks = { ...(plain(item.tasks) ? item.tasks : {}), [role]: { ...old, ...next } };
+    lib.updatedAt = new Date().toISOString();
+    persist(lib);
+    notifyControllerListeners();
+    return { ok: true, role, patch: next, entry: profileTasks()?.[role] ?? null };
+  };
+  controllerFacade = {
+    run: (role) => (runtimeHandle?.runManual ? runtimeHandle.runManual(role) : { role, skipped: "no-runtime" }),
+    cancel: (role) => (runtimeHandle?.cancel ? runtimeHandle.cancel(role) : false),
+    status: (role) => (runtimeHandle?.status ? runtimeHandle.status(role) : { role, status: "idle", history: [], output: null, error: null }),
+    statuses: () => (runtimeHandle?.statuses ? runtimeHandle.statuses() : []),
+    available: () => (runtimeHandle?.available ? runtimeHandle.available() : []),
+    clearHistory: (role) => (runtimeHandle?.clearHistory ? runtimeHandle.clearHistory(role) : false),
+    getTask: (role) => (roles.has(role) ? profileTasks()?.[role] ?? null : null),
+    updateConfig,
+    saveOutput: (role, text) => (runtimeHandle?.saveOutput ? runtimeHandle.saveOutput(role, text) : { ok: false, error: "任务运行时尚未就绪，无法保存输出" }),
+    subscribe: (fn) => {
+      if (typeof fn !== "function") return () => {};
+      controllerListeners.add(fn);
+      if (runtimeHandle?.subscribe) { try { const off = runtimeHandle.subscribe(fn); if (typeof off === "function") liveControllerOffs.set(fn, off); } catch (e) {} }
+      return () => { controllerListeners.delete(fn); const off = liveControllerOffs.get(fn); liveControllerOffs.delete(fn); try { off?.(); } catch (e) {} };
+    },
+    render: notifyControllerListeners,
+  };
+  return controllerFacade;
+}
+
+/** 在酒馆发送区上方挂原生任务按钮条（不依赖 LittleWhiteBox）。重复调用复用同一个实例。 */
+export function mountTaskBarForHost() {
+  if (typeof document === "undefined") return null;
+  if (taskBar && taskBar.root && taskBar.root.isConnected !== false) { taskBar.update(); return taskBar; }
+  // 旧的 root 已被宿主重绘移除：先销毁旧实例的订阅与 MutationObserver，再挂新条。
+  try { taskBar?.destroy?.(); } catch (e) {}
+  taskBar = null;
+  taskBar = mountTaskBar({ document, controller: taskController(), onOpen: () => { try { openPanel(); } catch (e) { console.error("[Ny Preset] open", e); } }, onOpenRole: (role) => { openNativeTaskPanel(role); } });
+  return taskBar;
+}
+
+/** 释放 0.7 自写运行时/按钮条，确保原界面模式下没有第二套调度或第二套按钮。 */
+function releaseLegacyRuntime() {
+  try { runtimeHandle?.dispose?.(); } catch (e) {}
+  runtimeHandle = null;
+  for (const off of liveControllerOffs.values()) { try { off?.(); } catch (e) {} }
+  liveControllerOffs.clear();
+  try { taskBar?.destroy?.(); } catch (e) {}
+  taskBar = null;
+}
+
+/** 0.8.0 原界面路线：不注册自写运行时/卡片/织机/槽位注入，只保证原版引擎有且只有一个权威。 */
+async function wireOriginal(ctx) {
+  releaseLegacyRuntime();
+  setConvert(convert);
+  setPlanRules(null);
+  setHooks({ loom: null, cards: null, runtime: null, tasks: null });
+  let seeded = 0;
+  try { seeded = await seedOriginalBuiltins(); } catch (e) { console.error("[Ny Preset] seed builtins", e); }
+  try { await syncBuiltins(); } catch (e) { console.error("[Ny Preset] builtins", e); }
+  let engine = null;
+  try {
+    engine = await activateOriginalEngine({
+      onError: (state) => console.error("[Ny Preset] original engine:", state?.error || "unknown"),
+    });
+  } catch (e) { console.error("[Ny Preset] original engine", e); }
+  const lib = getLibrary();
+  lib.originalEngine = { mode: engine?.mode ?? null, status: engine?.status ?? "error", version: ORIGINAL_UPSTREAM.version, at: new Date().toISOString() };
+  try { persist(lib); } catch (e) { console.error("[Ny Preset] persist engine state", e); }
+  return { version: VERSION, schema: SCHEMA, presets: lib.presets.length, seeded, engine: lib.engine, original: engine, runtime: false, loom: false, cards: false };
+}
+
 export async function wire() {
   const ctx = st();
+  if (isOriginalRoute()) return wireOriginal(ctx);
   setConvert(convert);
   registerContext(st);
   const [runtime, loom] = await Promise.all([
@@ -411,6 +677,8 @@ export async function wire() {
   };
   setHooks(hooks);
   if (runtime?.registerRuntime && !runtimeHandle) runtimeHandle = runtime.registerRuntime(st, { profile: profileTasks, generate: guardedGenerate(ctx) });
+  bindControllerListeners();
+  mountTaskBarForHost();
   await syncBuiltins().catch(() => 0);
   return { version: VERSION, schema: SCHEMA, presets: getLibrary().presets.length, runtime: !!runtimeHandle, loom: !!hooks.loom, cards: !!hooks.cards };
 }
@@ -425,13 +693,17 @@ export function init() {
   const panelMounted = () => !!panel?.isOpen?.();
   if (bus?.on) {
     const on = (type, fn) => { if (type) bus.on(type, fn); };
-    on(types.APP_READY, () => { registerContext(st); addMenuButton(); if (panelMounted()) panel?.render(); });
-    on(types.CHAT_CHANGED, () => { if (panelMounted()) panel?.render(); });
-    on(types.OAI_PRESET_CHANGED_AFTER, () => { if (panelMounted()) panel?.render(); });
-    on(types.GENERATION_ENDED ?? types.MESSAGE_RECEIVED, () => { void refreshLoom(st()); });
-    on(types.MESSAGE_RENDERED ?? types.CHARACTER_MESSAGE_RENDERED, (id) => {
-      try { renderMessageCards(id); } catch (e) { console.error("[Ny Preset] cards", e); }
-    });
+    on(types.APP_READY, () => { if (!isOriginalRoute()) registerContext(st); addMenuButton(); taskBar?.update?.(); if (panelMounted()) panel?.render(); });
+    on(types.CHAT_CHANGED, () => { taskBar?.update?.(); if (panelMounted()) panel?.render(); });
+    on(types.OAI_PRESET_CHANGED_AFTER, () => { taskBar?.update?.(); if (panelMounted()) panel?.render(); });
+    // 以下三组钩子只服务 0.7 自写运行时；原界面路线交给原版引擎/原脚本，避免双注入、双渲染。
+    if (!isOriginalRoute()) {
+      on(types.GENERATION_ENDED ?? types.MESSAGE_RECEIVED, () => { void refreshLoom(st()); });
+      on(types.CHAT_COMPLETION_PROMPT_READY, (payload) => { try { injectArchiveRecall(payload, st()); } catch (e) { diag.error("档案召回", e); } });
+      on(types.MESSAGE_RENDERED ?? types.CHARACTER_MESSAGE_RENDERED, (id) => {
+        try { renderMessageCards(id); } catch (e) { console.error("[Ny Preset] cards", e); }
+      });
+    }
   }
   const ready = wire().catch((e) => { console.error("[Ny Preset] wiring", e); return null; });
   return { version: VERSION, schema: SCHEMA, presets: getLibrary().presets.length, ready };
@@ -441,23 +713,38 @@ export function init() {
 export function resetForTests() {
   try { runtimeHandle?.dispose?.(); } catch {}
   runtimeHandle = null;
+  for (const off of liveControllerOffs.values()) { try { off?.(); } catch (e) {} }
+  liveControllerOffs.clear();
+  try { taskBar?.destroy?.(); } catch {}
+  taskBar = null;
+  try { resetAllTaskBoards(); } catch {}
   try { panel?.close?.({ restoreFocus: false }); } catch {}
   panel = null;
   library = null;
+  try { for (const bag of nativePanels.values()) { for (const inst of bag.values()) inst.destroy?.(); } } catch {}
+  try { closeNativeTaskPanels(); } catch {}
   try { loomModule?.resetLoom?.(); } catch {}
   loomModule = null;
   generateChain = Promise.resolve();
+  try { resetOriginalEngineForTests(); } catch {}
   setConvert(convert);
 }
 
 export function dispose() {
   try { runtimeHandle?.dispose?.(); } catch {}
   runtimeHandle = null;
+  for (const off of liveControllerOffs.values()) { try { off?.(); } catch (e) {} }
+  liveControllerOffs.clear();
+  try { taskBar?.destroy?.(); } catch {}
+  taskBar = null;
   try { panel?.close?.({ restoreFocus: false }); } catch {}
   panel = null;
+  try { for (const bag of nativePanels.values()) { for (const inst of bag.values()) inst.destroy?.(); } } catch {}
+  try { closeNativeTaskPanels(); } catch {}
+  nativePanels.clear();
 }
 
-const api = { init, wire, openPanel, getLibrary, applyToHost, commit, composePreset, migrateLibrary, syncBuiltins, refreshLoom, applyLoom, renderMessageCards, addMenuButton, tasksOf, setPlanRules, setConvert, activeItem, tuneRequest, VERSION, SCHEMA, PANEL_BUTTON_ID };
+const api = { init, wire, openPanel, openNativeTaskPanel, closeNativeTaskPanels, loomController, injectArchiveRecall, getLibrary, applyToHost, commit, composePreset, migrateLibrary, syncBuiltins, refreshLoom, applyLoom, renderMessageCards, addMenuButton, tasksOf, setPlanRules, setConvert, activeItem, tuneRequest, taskController, mountTaskBarForHost, isOriginalRoute, getOriginalEngineState, VERSION, SCHEMA, PANEL_BUTTON_ID };
 export default api;
 
 if (typeof document !== "undefined" && !globalThis.__NY_PRESET_NO_AUTO_INIT__) {

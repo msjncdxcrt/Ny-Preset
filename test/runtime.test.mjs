@@ -158,7 +158,7 @@ test("buildMessages 经 runTask：特殊历史段、speaker 名称与 historyDep
     { is_user: true, mes: "第3条", name: "阿甲" },
     { is_user: false, mes: "第4条</think>最终" },
   ];
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   const entry = tasks.sigon;
   const calls = [];
   const generate = async (req) => { calls.push(req); return SIGON; };
@@ -188,7 +188,7 @@ test("buildMessages 经 runTask：特殊历史段、speaker 名称与 historyDep
 
 test("userPref：enabled 且有正文才注入、insertAt 定位、空 text 只留前后缀、关闭时无影响", async () => {
   const ctx = makeCtx();
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   const entry = tasks.sigon;
   assert.equal(entry.userPref.enabled, true);
   assert.ok(entry.userPref.before.includes("<user_preference>"));
@@ -217,7 +217,7 @@ test("userPref：enabled 且有正文才注入、insertAt 定位、空 text 只�
 
 test("runTask 透传 gen 采样参数与 api（保留 0 值），toHostRequest 展开为宿主顶层请求", async () => {
   const ctx = makeCtx();
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   const calls = [];
   const generate = async (req) => { calls.push(req); return req.role === "sogon" ? SOGON_A : SIGON; };
   await rt.runTask(ctx, "Ny-Claude", tasks, "sigon", { generate, floor: 2, now: 1 });
@@ -251,7 +251,7 @@ test("runTask 透传 gen 采样参数与 api（保留 0 值），toHostRequest �
 
 test("archive：outputWhitelist 额外字段写回寄存器，但七槽位/基线 archive 渲染保持", async () => {
   const ctx = makeCtx();
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   const raw = "[世界观全书]书[/世界观全书][标签]标[/标签][main_char]主角甲[/main_char][主线剧情]启程[/主线剧情][未授权字段]应被忽略[/未授权字段]";
   const out = await rt.runTask(ctx, "Ny-Claude", tasks, "archive", { generate: async () => raw, floor: 2, now: 1 });
   assert.equal(out.tags["世界观全书"], "书");
@@ -269,7 +269,7 @@ test("archive：outputWhitelist 额外字段写回寄存器，但七槽位/基�
 });
 
 test("planRuns 楼层间隔、间隔开关与重生成", () => {
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   const empty = rt.emptyState("Ny-Claude");
   assert.deepEqual(rt.planRuns(empty, tasks, { floor: 0, role: "assistant", kind: "message" }), ["sigon", "sogon", "archive"]);
   const s = { v: 1, preset: "", roles: { sigon: { lastFloor: 0 } }, floors: {}, vars: {} };
@@ -278,7 +278,7 @@ test("planRuns 楼层间隔、间隔开关与重生成", () => {
   const same = { v: 1, preset: "", roles: { sigon: { lastFloor: 20 } }, floors: {}, vars: {} };
   assert.ok(!rt.planRuns(same, tasks, { floor: 20, role: "assistant", kind: "message" }).includes("sigon"), "同楼层重复事件必须幂等");
   assert.ok(rt.planRuns(same, tasks, { floor: 20, role: "assistant", kind: "message", regenerate: true }).includes("sigon"), "重生成允许同楼层重跑");
-  const zero = rt.compileTasks(claude, { sigon: { interval: 0 } });
+  const zero = rt.compileTasks(claude, { sigon: { enabled: true, interval: 0 }, sogon: { enabled: true }, archive: { enabled: true } });
   assert.ok(rt.planRuns(same, zero, { floor: 21, role: "assistant", kind: "message" }).includes("sigon"), "interval=0 每个新楼层运行");
   assert.ok(!rt.planRuns(same, zero, { floor: 20, role: "assistant", kind: "message" }).includes("sigon"));
   assert.deepEqual(rt.planRuns(empty, tasks, { floor: 1, role: "assistant", kind: "chat_changed" }), [], "普通事件不触发 chat_changed 任务");
@@ -301,7 +301,7 @@ test("parseTags 剔除思维块并渲染七个字段", () => {
 
 test("runTask 生产七个字段、多轮补全并跨轮持久化", async () => {
   const ctx = makeCtx();
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   const calls = [];
   const generate = async (req) => {
     calls.push(req);
@@ -333,7 +333,7 @@ test("runTask 生产七个字段、多轮补全并跨轮持久化", async () => 
 
 test("runTask 在生成器缺席或被禁用时安全返回", async () => {
   const ctx = makeCtx();
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   assert.deepEqual(await rt.runTask(ctx, "Ny-Claude", tasks, "sigon", {}), { role: "sigon", floor: 0, skipped: "no-generator" });
   const off = rt.compileTasks(claude, { sigon: { enabled: false, buttonEnabled: false } });
   assert.equal(await rt.runTask(ctx, "Ny-Claude", off, "sigon", { generate: async () => SIGON }), null);
@@ -343,7 +343,7 @@ test("runTask 在生成器缺席或被禁用时安全返回", async () => {
 test("跨聊天、跨预设隔离", async () => {
   const a = makeCtx();
   const b = makeCtx();
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   const generate = async () => SIGON;
   await rt.runTask(a, "Ny-Claude", tasks, "sigon", { generate, floor: 1 });
   assert.deepEqual(rt.readRuntime(b, "Ny-Claude", tasks).slots.slice(0, 4), ["", "", "", ""], "另一个聊天不得读到本聊天状态");
@@ -357,7 +357,7 @@ test("跨聊天、跨预设隔离", async () => {
 test("禁用角色清空字段，历史标签回退", () => {
   const ctx = makeCtx();
   ctx.chat.push({ is_user: false, mes: "[Sigon.summary]历史摘要[/Sigon.summary][Sogon.角色补丁]旧补丁[/Sogon.角色补丁]" });
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   const before = rt.readRuntime(ctx, "Ny-Claude", tasks);
   assert.equal(before.slots[0], "历史摘要");
   assert.equal(before.slots[4], "旧补丁");
@@ -369,7 +369,7 @@ test("禁用角色清空字段，历史标签回退", () => {
 
 test("变量扁平化与 xbgetvar 替换", async () => {
   const ctx = makeCtx();
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   await rt.runTask(ctx, "Ny-Claude", tasks, "sigon", { generate: async () => SIGON, floor: 1 });
   const state = rt.loadState(ctx, "Ny-Claude");
   const vars = rt.flattenVars(state, tasks);
@@ -391,9 +391,9 @@ test("registerRuntime 事件驱动、幂等与释放", async () => {
   const ctx = makeCtx();
   ctx.eventSource = bus;
   ctx.eventTypes = { MESSAGE_SENT: "message_sent", MESSAGE_RECEIVED: "message_received", GENERATION_ENDED: "generation_ended", CHAT_CHANGED: "chat_changed" };
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   const seen = [];
-  const generate = async (req) => { seen.push(req.role); return SIGON; };
+  const generate = async (req) => { seen.push(req.role); return req.role === "archive" ? ARCHIVE : req.role === "sogon" ? SOGON_A : SIGON; };
   const api = rt.registerRuntime(() => ctx, { profile: () => tasks, generate, name: () => "Ny-Claude" });
   const fire = (name) => { const list = handlers.get(name) || []; for (const h of list) h(); };
   const settle = async () => { let prev = -1; for (let i = 0; i < 60; i += 1) { if (seen.length === prev) return; prev = seen.length; await new Promise((r) => setTimeout(r, 10)); } };
@@ -418,9 +418,9 @@ test("registerRuntime 重生成：同楼层内容变化后重跑，内容不变�
   const ctx = makeCtx();
   ctx.eventSource = bus;
   ctx.eventTypes = { MESSAGE_SENT: "message_sent" };
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   const seen = [];
-  const generate = async (req) => { seen.push(req.role); return SIGON; };
+  const generate = async (req) => { seen.push(req.role); return req.role === "archive" ? ARCHIVE : req.role === "sogon" ? SOGON_A : SIGON; };
   const api = rt.registerRuntime(() => ctx, { profile: () => tasks, generate, name: () => "Ny-Claude" });
   const fire = () => { for (const h of handlers.get("message_sent") || []) h(); };
   const settle = async () => { let prev = -1; for (let i = 0; i < 60; i += 1) { if (seen.length === prev) return; prev = seen.length; await new Promise((r) => setTimeout(r, 10)); } };
@@ -444,7 +444,7 @@ test("registerRuntime 预设名守卫", async () => {
   const ctx = makeCtx();
   ctx.eventSource = bus;
   ctx.eventTypes = { MESSAGE_SENT: "message_sent" };
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   let count = 0;
   const api = rt.registerRuntime(() => ctx, { profile: () => tasks, generate: async () => { count += 1; return SIGON; }, name: () => "Claude 默认预设" });
   for (const h of handlers.get("message_sent") || []) h();
@@ -456,7 +456,7 @@ test("registerRuntime 预设名守卫", async () => {
 test("legacy v1 状态可读", () => {
   const ctx = makeCtx();
   ctx.chatMetadata.nyRuntime = { v: 1, preset: "Ny-Claude", roles: {}, floors: {}, vars: { "NY-Sigon主程序": { summary: "旧" } } };
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   assert.equal(rt.readRuntime(ctx, "Ny-Claude", tasks).slots[0], "旧");
   assert.equal(rt.readRuntime(ctx, "Ny-Gemini", tasks).slots[0], "");
 });
@@ -473,7 +473,7 @@ test("registerRuntime 在 TT 形态下经宿主解析选中名，并保留 optio
   ctx.getPresetManager = (kind) => (kind === "textgenerationwebui" ? manager : null);
   ctx.eventSource = bus;
   ctx.eventTypes = { MESSAGE_SENT: "message_sent" };
-  const tasks = rt.compileTasks(claude);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
   const fire = () => { for (const h of handlers.get("message_sent") || []) h(); };
   const settle = async (arr) => { let prev = -1; for (let i = 0; i < 80; i += 1) { if (arr.length === prev) return; prev = arr.length; await new Promise((r) => setTimeout(r, 10)); } };
 
@@ -524,3 +524,203 @@ test("registerRuntime 在 TT 形态下经宿主解析选中名，并保留 optio
   assert.ok(fallbackSeen.includes("sigon"), "回退后 Ny-TT 应触发任务");
   apiFallback.dispose();
 });
+
+// ── 0.7.0 P0：任务状态机 / 手动运行 / 取消 / 防重入 / 历史 ─────────────────────
+
+test("runTask 记录状态/输出/历史，清空历史不抹掉最近输出", async () => {
+  const ctx = makeCtx(); rt.resetTaskBoard(ctx);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
+  let seen;
+  const res = await rt.runTask(ctx, "Ny-Manual", tasks, "sigon", { generate: async (req) => { seen = req; return SIGON; }, floor: 2, now: 100 });
+  assert.equal(res.status, "ok");
+  assert.ok(seen.signal && typeof seen.signal.aborted === "boolean", "生成请求应带 AbortSignal");
+  const st = rt.getTaskStatus("sigon", ctx);
+  assert.equal(st.status, "ok"); assert.equal(st.id, res.runId);
+  assert.equal(st.output.text, res.all); assert.deepEqual(st.output.tags, res.tags);
+  assert.equal(st.history.length, 1); assert.equal(st.history[0].status, "ok"); assert.equal(st.history[0].rounds, 1);
+  assert.equal(st.startedAt > 0, true); assert.equal(st.endedAt >= st.startedAt, true);
+  rt.clearTaskHistory("sigon", ctx);
+  assert.equal(rt.getTaskHistory("sigon", ctx).length, 0);
+  assert.equal(rt.getTaskStatus("sigon", ctx).status, "ok");
+  assert.equal(rt.getTaskStatus("sigon", ctx).output.text, res.all, "清空历史不应丢失最近输出");
+  assert.equal(rt.listTaskStatuses(ctx).length, 3);
+});
+
+test("force 绕过间隔但保留同角色防重入，完成后可再次手动运行", async () => {
+  const ctx = makeCtx(); rt.resetTaskBoard(ctx);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
+  let release; const gate = new Promise((r) => { release = r; });
+  let calls = 0; const SOGON_ALL = SOGON_A + SOGON_B;
+  const generate = async () => { calls += 1; if (calls === 1) await gate; return SOGON_ALL; };
+  const p1 = rt.runTask(ctx, "Ny-Manual", tasks, "sogon", { generate, force: true, floor: 1 });
+  assert.equal(rt.getTaskStatus("sogon", ctx).status, "running");
+  assert.equal(calls, 1);
+  const replay = await rt.runTask(ctx, "Ny-Manual", tasks, "sogon", { generate, force: true, floor: 2 });
+  assert.equal(replay.skipped, "running"); assert.equal(calls, 1, "防重入：第二次调用不得启动新的生成");
+  release();
+  const done = await p1;
+  assert.equal(done.status, "ok"); assert.equal(done.tags.summary, "SS");
+  const st = rt.getTaskStatus("sogon", ctx);
+  assert.equal(st.status, "ok"); assert.equal(st.rounds, 1); assert.equal(st.history.length, 1);
+  const again = await rt.runTask(ctx, "Ny-Manual", tasks, "sogon", { generate, force: true, floor: 2 });
+  assert.equal(again.status, "ok"); assert.equal(calls, 2, "完成后可再次手动运行（force 不受间隔限制）");
+  assert.equal(rt.getTaskStatus("sogon", ctx).history.length, 2);
+});
+
+test("取消任务：立即 abort、迟到结果按 runId 丢弃、可马上重新运行", async () => {
+  const ctx = makeCtx(); rt.resetTaskBoard(ctx);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
+  let releaseFirst; const gate = new Promise((r) => { releaseFirst = r; });
+  let calls = 0; let firstSignal;
+  const generate = async (req) => { calls += 1; if (calls === 1) { firstSignal = req.signal; await gate; return "[summary]迟到[/summary][剧情建议]迟到[/剧情建议]"; } return SIGON; };
+  const p1 = rt.runTask(ctx, "Ny-Cancel", tasks, "sigon", { generate, floor: 1 });
+  assert.equal(rt.getTaskStatus("sigon", ctx).status, "running");
+  assert.equal(rt.cancelTask("sigon", ctx), true);
+  assert.equal(firstSignal.aborted, true, "取消应立即 abort 传给生成器的信号");
+  const r1 = await p1;
+  assert.equal(r1.status, "cancelled"); assert.equal(r1.cancelled, true);
+  let st = rt.getTaskStatus("sigon", ctx);
+  assert.equal(st.status, "cancelled"); assert.equal(st.output, null); assert.equal(rt.loadState(ctx, "Ny-Cancel").vars["NY-Sigon主程序"], undefined, "取消不得写入任务变量");
+  const rs = await rt.runTask(ctx, "Ny-Cancel", tasks, "sigon", { generate, floor: 1 });
+  assert.equal(rs.status, "ok");
+  releaseFirst(); await new Promise((r) => setTimeout(r, 15));
+  assert.equal(calls, 2);
+  st = rt.getTaskStatus("sigon", ctx);
+  assert.equal(st.status, "ok"); assert.equal(st.id, rs.runId); assert.equal(st.output.text, rs.all, "迟到的旧结果不得覆盖新运行输出");
+  assert.equal(st.output.text.includes("迟到"), false);
+  assert.equal(st.history.map((h) => h.status).join(","), "cancelled,ok");
+  assert.equal(rt.getTaskHistory("sigon", ctx)[0].error, null, "取消不是失败：error 保持 null，由 status=cancelled 表达");
+  assert.equal(rt.cancelTask("sigon", ctx), false, "无在途任务时取消失败而非抛错");
+});
+
+test("外部 AbortSignal 联动取消；生成失败记录 error 并保留上次成功输出", async () => {
+  const ctx = makeCtx(); rt.resetTaskBoard(ctx);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
+  let mode = "ok";
+  const generate = async () => { if (mode === "fail") throw Error("模拟摘要失败"); return SIGON; };
+  const ok = await rt.runTask(ctx, "Ny-Err", tasks, "sigon", { generate, floor: 1 });
+  assert.equal(ok.status, "ok");
+  mode = "fail";
+  const bad = await rt.runTask(ctx, "Ny-Err", tasks, "sigon", { generate, floor: 2 });
+  assert.equal(bad.status, "error"); assert.match(bad.error, /模拟摘要失败/);
+  let st = rt.getTaskStatus("sigon", ctx);
+  assert.equal(st.status, "error"); assert.match(st.error, /模拟摘要失败/);
+  assert.equal(st.output.text, ok.all, "失败时保留上次成功输出供对照");
+  assert.equal(st.history.map((h) => h.status).join(","), "ok,error");
+  const external = new AbortController();
+  let seenSignal;
+  const p = rt.runTask(ctx, "Ny-Err", tasks, "sogon", { generate: (req) => { seenSignal = req.signal; return new Promise(() => {}); }, floor: 3, signal: external.signal });
+  assert.equal(rt.getTaskStatus("sogon", ctx).status, "running");
+  external.abort();
+  const r = await p;
+  assert.equal(r.status, "cancelled"); assert.equal(seenSignal.aborted, true);
+  assert.equal(rt.getTaskStatus("sogon", ctx).status, "cancelled");
+});
+
+test("registerRuntime 控制器：runManual 绕过禁用/间隔，带守卫、订阅、历史与释放", async () => {
+  const ctx = makeCtx(); rt.resetTaskBoard(ctx);
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: false, interval: 0 } });
+  let calls = 0; let seenChars = "";
+  const api = rt.registerRuntime(() => ctx, { profile: () => tasks, generate: async (req) => { calls += 1; seenChars = req.messages.map((m) => m.text).join("\n"); return SIGON; }, name: () => "Ny-Claude" });
+  api.subscribe(() => {});
+  assert.deepEqual(api.available(), ["sigon", "sogon", "archive"]);
+  let notes = 0; const unsub = api.subscribe(() => { notes += 1; });
+  const res = await api.runManual("sigon");
+  assert.equal(res.status, "ok"); assert.equal(calls, 1);
+  assert.equal(api.status("sigon").status, "ok"); assert.equal(api.statuses().find((r) => r.role === "sigon").output.text, res.all);
+  assert.equal(api.history("sigon").length, 1); assert.ok(notes >= 2, "运行开始与完成都应通知订阅者");
+  assert.equal(seenChars.includes("互动文本"), true, "真实预设 scaffold 被用于手动运行");
+  unsub();
+  api.clearHistory("sigon"); assert.equal(api.history("sigon").length, 0);
+  assert.deepEqual(await api.runManual("nope"), { role: "nope", skipped: "no-task" });
+  assert.equal(api.cancel("sigon"), false);
+  api.dispose();
+
+  const ctx2 = makeCtx(); rt.resetTaskBoard(ctx2);
+  const noProfile = rt.registerRuntime(() => ctx2, { profile: () => null, generate: async () => SIGON, name: () => "Ny-Claude" });
+  assert.deepEqual(await noProfile.runManual("sigon"), { role: "sigon", skipped: "no-profile" });
+  noProfile.dispose();
+  const other = rt.registerRuntime(() => ctx2, { profile: () => tasks, generate: async () => SIGON, name: () => "Other" });
+  assert.deepEqual(await other.runManual("sigon"), { role: "sigon", skipped: "guard" });
+  other.dispose();
+});
+
+test("registerRuntime 对每次返回新包装对象的 getContext 仍以稳定 boardKey 记录状态", async () => {
+  const backing = makeCtx();
+  let calls = 0;
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
+  const api = rt.registerRuntime(() => { calls += 1; return { ...backing }; }, { profile: () => tasks, generate: async () => SIGON, name: () => "Ny-Claude" });
+  let notes = 0;
+  const stop = api.subscribe(() => { notes += 1; });
+  const res = await api.runManual("sigon");
+  assert.ok(calls >= 2, "getContext 被多次调用且每次返回新对象");
+  assert.equal(res.status, "ok");
+  assert.equal(api.status("sigon").status, "ok", "状态查询必须命中运行写入的同一任务板");
+  assert.equal(api.statuses().find((r) => r.role === "sigon").output.text, res.all);
+  assert.ok(notes >= 2, "开始与完成通知到达订阅者");
+  stop();
+  api.dispose();
+});
+
+test("registerRuntime 切换聊天或预设后任务板和历史彼此隔离", async () => {
+  rt.resetAllTaskBoards();
+  const backing = makeCtx(); let chatId = "chat-A"; let preset = "Ny-Alpha";
+  const tasks = rt.compileTasks(claude, { sigon: { enabled: true }, sogon: { enabled: true }, archive: { enabled: true } });
+  const api = rt.registerRuntime(() => ({ ...backing, chatId }), { profile: () => tasks, generate: async () => SIGON, name: () => preset });
+  let notes = 0; const stop = api.subscribe(() => { notes += 1; });
+  const a = await api.runManual("sigon");
+  assert.equal(a.status, "ok"); assert.equal(api.status("sigon").status, "ok"); assert.equal(api.history("sigon").length, 1);
+  chatId = "chat-B"; let s = api.status("sigon");
+  assert.equal(s.status, "idle"); assert.equal(s.output, null); assert.equal(api.history("sigon").length, 0);
+  const before = notes; await api.runManual("sigon");
+  assert.equal(api.status("sigon").status, "ok"); assert.equal(api.history("sigon").length, 1); assert.ok(notes > before);
+  chatId = "chat-A";
+  assert.equal(api.status("sigon").status, "ok"); assert.equal(api.history("sigon").length, 1); assert.equal(api.status("sigon").output.text, a.all);
+  chatId = "chat-B"; preset = "Ny-Beta";
+  assert.equal(api.status("sigon").status, "idle"); assert.equal(api.history("sigon").length, 0);
+  preset = "Ny-Alpha";
+  assert.equal(api.status("sigon").status, "ok"); assert.equal(api.history("sigon").length, 1);
+  stop(); api.dispose(); rt.resetAllTaskBoards();
+});
+
+test("runTask 与 registerRuntime 将 null/undefined/空白响应记为可读错误而不写入槽位", async () => {
+  rt.resetAllTaskBoards(); const tasks = rt.compileTasks(claude);
+  for (const value of [null, undefined, "   "]) {
+    const ctx = makeCtx();
+    const api = rt.registerRuntime(() => ctx, { profile: () => tasks, generate: async () => value, name: () => "Ny-Alpha" });
+    const res = await api.runManual("sigon");
+    assert.equal(res.status, "error"); assert.match(res.error, /生成器返回空响应/);
+    assert.equal(api.status("sigon").status, "error"); assert.equal(api.status("sigon").output, null); assert.equal(api.history("sigon")[0].status, "error");
+    assert.deepEqual(rt.readRuntime(ctx, "Ny-Alpha", tasks).slots, ["", "", "", "", "", "", ""]);
+    api.dispose(); rt.resetAllTaskBoards();
+  }
+});
+
+test('原件 autoEnabled=false 仅禁自动调度；手动入口及显式启用仍工作', () => {
+  const native = rt.compileTasks(claude);
+  assert.deepEqual(['sigon','sogon','archive'].map(k => native[k].auto), [false,false,false]);
+  assert.deepEqual(rt.planRuns(rt.emptyState('Ny-Claude'), native, {floor:0,role:'assistant',kind:'message'}), []);
+  assert.deepEqual(rt.planRuns(rt.emptyState('Ny-Claude'), native, {floor:0,role:'assistant',kind:'manual'}), ['sigon','sogon','archive']);
+  const enabled = rt.compileTasks(claude,{sigon:{enabled:true},sogon:{enabled:true},archive:{enabled:true}});
+  assert.deepEqual(['sigon','sogon','archive'].map(k => enabled[k].auto), [true,true,true]);
+  assert.deepEqual(rt.planRuns(rt.emptyState('Ny-Claude'), enabled, {floor:0,role:'assistant',kind:'message'}), ['sigon','sogon','archive']);
+});
+
+test('saveOutput 合并多轮字段并刷新最近输出；无标签文本不污染状态', async () => {
+  const ctx = makeCtx(); const tasks = rt.compileTasks(claude,{sogon:{enabled:true}});
+  let n = 0; const api = rt.registerRuntime(() => ({...ctx, chatMetadata:ctx.chatMetadata}), {profile:()=>tasks, name:()=> 'Ny-Claude', generate:async()=> { n++; return SOGON_A; }});
+  const first = await api.runManual('sogon');
+  assert.equal(first.status,'ok'); assert.equal(first.partial,true); assert.match(first.notice,/分析未完全完成至\[关系进展\]/);
+  assert.equal(api.status('sogon').partial,true); assert.match(api.status('sogon').output.text,/SS/);
+  assert.equal(first.rounds,3,'三轮均缺少最终字段时保存部分结果，并明确标记未完全完成'); assert.equal(n,3);
+  const saved = api.saveOutput('sogon', SOGON_B + '[summary]人工修订摘要[/summary][角色补丁]人工修订补丁[/角色补丁][状态贴片]新状态[/状态贴片][关系进展]新关系[/关系进展]');
+  assert.equal(saved.ok,true); assert.equal(api.status('sogon').status,'ok'); assert.equal(api.status('sogon').partial,false);
+  const view = rt.readRuntime(ctx,'Ny-Claude',tasks);   const joined = view.slots.join('\n'); assert.ok(view.slots[1].includes('人工修订摘要')); assert.ok(joined.includes('人工修订补丁')); assert.ok(joined.includes('新状态')); assert.ok(joined.includes('新关系'));
+  const before = JSON.stringify(rt.readRuntime(ctx,'Ny-Claude',tasks).slots.concat(rt.readRuntime(ctx,'Ny-Claude',tasks).archive));
+  const bad = api.saveOutput('sogon','没有槽位标签的自由文本，不应覆盖已经保存的结果。');
+  assert.equal(bad.ok,false); assert.match(bad.error,/没有找到可保存的标签/);
+  const after = JSON.stringify(rt.readRuntime(ctx,'Ny-Claude',tasks).slots.concat(rt.readRuntime(ctx,'Ny-Claude',tasks).archive)); assert.equal(after,before);
+  assert.equal(api.history('sogon').length,1,'保存修订不篡改运行历史条数');
+  api.dispose(); rt.resetAllTaskBoards();
+});
+

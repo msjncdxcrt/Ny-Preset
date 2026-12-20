@@ -143,4 +143,55 @@ export function toHostRequest(req, defaults = {}) {
   return out;
 }
 
-export default { DEFAULT_TAG_REGEX, CLEAN_FALLBACK, parseTagRegex, regexOf, escapeRegex, cleanLwb, extractWith, textOfMessage, renderHistory, toHostRequest };
+/** 把 Ny 内部请求（messages / prompt / 采样覆盖）转换为 TavernHelper.generateRaw 的静默配置。
+ *  关键：ordered_prompts 全量给出，不走酒馆当前聊天历史；should_silence=true 不占发送按钮；
+ *  不把原件 api.url / api.model 元数据当真实连接，当前连接由宿主管理。 */
+export function toQuietConfig(req, defaults = {}) {
+  const src = req && typeof req === "object" ? req : {};
+  const raw = Array.isArray(src.messages) ? src.messages : null;
+  let ordered;
+  if (raw) {
+    ordered = [];
+    for (const m of raw) {
+      if (!m || typeof m !== "object") continue;
+      const role = m.role === "assistant" || m.role === "system" ? m.role : "user";
+      let content = m.content;
+      if (Array.isArray(content)) content = content.filter((p) => p && typeof p.text === "string").map((p) => p.text).join("\n");
+      if (typeof content !== "string") content = typeof m.text === "string" ? m.text : "";
+      if (!content) continue;
+      ordered.push({ role, content });
+    }
+  } else {
+    const text = typeof src.prompt === "string" ? src.prompt : typeof src.user_input === "string" ? src.user_input : Array.isArray(defaults.ordered_prompts) ? null : "";
+    ordered = Array.isArray(defaults.ordered_prompts) ? defaults.ordered_prompts.map((p) => ({ ...p })) : [{ role: "user", content: text || "" }];
+  }
+  const config = { ordered_prompts: ordered, should_silence: true, should_stream: false };
+  const generationId = src.generation_id ?? defaults.generation_id;
+  if (generationId) config.generation_id = String(generationId);
+  const numeric = {
+    temperature: ["temperature", (v) => v >= 0],
+    top_p: ["top_p", (v) => v > 0 && v <= 1],
+    top_k: ["top_k", (v) => Number.isInteger(v) && v >= 1],
+    max_tokens: ["max_tokens", (v) => Number.isInteger(v) && v >= 1],
+    presence_penalty: ["presence_penalty", (v) => v >= -2 && v <= 2],
+    frequency_penalty: ["frequency_penalty", (v) => v >= -2 && v <= 2],
+  };
+  const alias = { topP: "top_p", topK: "top_k", maxTokens: "max_tokens", presencePenalty: "presence_penalty", frequencyPenalty: "frequency_penalty", repetitionPenalty: "repetition_penalty" };
+  const pick = (key) => {
+    // 顶层字段（面板调参覆盖）优先于原件 gen；0 是有意义的值，但不能越界。
+    for (const k of [key, Object.keys(alias).find((a) => alias[a] === key)]) {
+      if (k && src[k] !== undefined && src[k] !== null) return src[k];
+    }
+    if (src.gen && typeof src.gen === "object" && src.gen[key] !== undefined && src.gen[key] !== null) return src.gen[key];
+    return undefined;
+  };
+  const api = {};
+  for (const [key, [outKey, ok]] of Object.entries(numeric)) {
+    const v = pick(key);
+    if (typeof v === "number" && Number.isFinite(v) && ok(v)) api[outKey] = v;
+  }
+  if (Object.keys(api).length) config.custom_api = api;
+  return config;
+}
+
+export default { DEFAULT_TAG_REGEX, CLEAN_FALLBACK, parseTagRegex, regexOf, escapeRegex, cleanLwb, extractWith, textOfMessage, renderHistory, toHostRequest, toQuietConfig };
