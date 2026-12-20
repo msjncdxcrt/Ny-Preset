@@ -1,4 +1,4 @@
-# Ny Preset 0.8.0（候选，未发布）
+# Ny Preset 0.8.0
 
 酒馆（SillyTavern / TauriTavern）扩展。0.8.0 将运行路线改为**原界面优先**：保留两份 Ny 的完整原任务定义、原生按钮和原版任务面板，由 LittleWhiteBox 原版引擎运行；不再用自绘任务条冒充原版。
 
